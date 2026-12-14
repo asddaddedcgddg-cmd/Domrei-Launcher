@@ -131,6 +131,10 @@ data class LauncherInstance(
     val loaderType: InstanceLoaderType = InstanceLoaderType.VANILLA,
     val loaderVersion: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    /** When the player last started this instance (0 = never). */
+    val lastPlayedAtMillis: Long = 0L,
+    /** Total time spent in this instance, in seconds. */
+    val playTimeSeconds: Long = 0L,
     val versionJsonPath: String = "",
     val clientJarPath: String = "",
     val assetIndexId: String = "",
@@ -427,3 +431,48 @@ data class ControlsSettingsState(
     val dynamicGestures: Boolean = true,
     val onDynamicGesturesChange: (Boolean) -> Unit = {},
 )
+
+/**
+ * A compact "Played 2h 5m · 2d ago" line for an instance, or null when it has never been played.
+ */
+internal fun instancePlayStatsLabel(context: Context, instance: LauncherInstance): String? {
+    val playedSeconds = instance.playTimeSeconds
+    val lastPlayed = instance.lastPlayedAtMillis
+    if (playedSeconds <= 0L && lastPlayed <= 0L) return null
+    val duration = if (playedSeconds >= 60L) formatInstancePlayDuration(context, playedSeconds) else null
+    val relative = if (lastPlayed > 0L) formatInstancePlayedAgo(context, lastPlayed) else null
+    return when {
+        duration != null && relative != null ->
+            context.getString(R.string.instance_play_stats_both, duration, relative)
+        duration != null -> context.getString(R.string.instance_play_stats_duration, duration)
+        relative != null -> context.getString(R.string.instance_play_stats_last, relative)
+        else -> null
+    }
+}
+
+private fun formatInstancePlayDuration(context: Context, seconds: Long): String {
+    val totalMinutes = seconds / 60L
+    val hours = totalMinutes / 60L
+    val minutes = totalMinutes % 60L
+    return when {
+        hours > 0L && minutes > 0L -> context.getString(
+            R.string.instance_play_duration_hours_minutes,
+            hours.toInt(),
+            minutes.toInt(),
+        )
+        hours > 0L -> context.getString(R.string.instance_play_duration_hours, hours.toInt())
+        else -> context.getString(R.string.instance_play_duration_minutes, minutes.toInt())
+    }
+}
+
+private fun formatInstancePlayedAgo(context: Context, lastPlayedMillis: Long): String {
+    val elapsedMinutes = ((System.currentTimeMillis() - lastPlayedMillis) / 60_000L).coerceAtLeast(0L)
+    val hours = elapsedMinutes / 60L
+    val days = hours / 24L
+    return when {
+        elapsedMinutes < 1L -> context.getString(R.string.instance_play_relative_now)
+        hours < 1L -> context.getString(R.string.instance_play_relative_minutes, elapsedMinutes.toInt())
+        days < 1L -> context.getString(R.string.instance_play_relative_hours, hours.toInt())
+        else -> context.getString(R.string.instance_play_relative_days, days.toInt())
+    }
+}

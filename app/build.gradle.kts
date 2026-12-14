@@ -29,6 +29,17 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Shrink the debug APK too: R8 + resource shrinking removes the ~29 MiB of unused
+            // Compose/runtime classes that otherwise bloat the install. Signed normally, still
+            // debuggable; just smaller.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
         release {
             // A release build is the small install to try on device: R8 removes the unused
             // Compose/runtime classes from the 29 MiB of debug dex. Signed with the debug key so
@@ -99,6 +110,9 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation("org.tukaani:xz:1.9")
     implementation("org.apache.commons:commons-compress:1.26.1")
+    // Microsoft access/refresh tokens are kept in a Keystore-backed preferences store, not in the
+    // plain account JSON.
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")
     testImplementation(libs.kotlinx.coroutines.android)

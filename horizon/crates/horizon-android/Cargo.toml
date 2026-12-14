@@ -13,11 +13,12 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
-horizon-client = { path = "../horizon-client", default-features = false }
-# Controllers are left out (hidapi has no Android backend) and so are the TLS-heavy extras
-# (friends/cosmetics/telemetry): bionic allows only 128 TLS keys, and the client ran out at world
-# join with them on.
-horizon-game = { path = "../horizon-game", default-features = false, features = ["audio"] }
+# `horizon-extras` gives Android the Horizon Settings and Mods pages. It no longer implies
+# `friends` (see horizon-client's Cargo.toml), so the TLS-heavy friends code stays out: bionic
+# allows only 128 TLS keys, and the client ran out at world join with it on.
+horizon-client = { path = "../horizon-client", default-features = false, features = ["horizon-extras"] }
+# Controllers are left out (hidapi has no Android backend).
+horizon-game = { path = "../horizon-game", default-features = false, features = ["audio", "horizon-extras"] }
 horizon-prepare = { path = "../horizon-prepare" }
 winit = { version = "0.30.13", features = ["android-native-activity"] }
 libc = "0.2"

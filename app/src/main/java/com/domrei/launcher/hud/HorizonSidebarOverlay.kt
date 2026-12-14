@@ -92,22 +92,14 @@ object GameSidebarMath {
         val h = containerHeightPx.coerceAtLeast(1f)
         val clampedX = xPx.coerceIn(0f, w)
         val clampedY = yPx.coerceIn(0f, h)
-        val dLeft = abs(clampedX)
-        val dRight = abs(w - clampedX)
-        val dTop = abs(clampedY)
-        val dBottom = abs(h - clampedY)
-        val edge = when (minOf(dLeft, dRight, dTop, dBottom)) {
-            dLeft -> GameSidebarEdge.LEFT
-            dRight -> GameSidebarEdge.RIGHT
-            dTop -> GameSidebarEdge.TOP
-            else -> GameSidebarEdge.BOTTOM
-        }
-        val fraction = if (edge.isVerticalEdge) {
-            clampFraction(clampedY / h)
+        // Only the left and right edges are dockable: the sidebar never moves to the top or
+        // bottom of the screen.
+        val edge = if (abs(clampedX) <= abs(w - clampedX)) {
+            GameSidebarEdge.LEFT
         } else {
-            clampFraction(clampedX / w)
+            GameSidebarEdge.RIGHT
         }
-        return edge to fraction
+        return edge to clampFraction(clampedY / h)
     }
 
     fun computeHandleTopLeftPx(
@@ -1524,6 +1516,28 @@ class HorizonSidebarOverlay(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     if (isExpanded) return@setOnTouchListener false
+                    // Only the visible grab handle captures touches. The padded hit zone's empty
+                    // margins pass the tap through to control buttons placed near the edge.
+                    val vertical = committedEdge.isVerticalEdge
+                    val grabW = if (vertical) dpF(18f) else dpF(72f)
+                    val grabH = if (vertical) dpF(72f) else dpF(18f)
+                    val hitW = view.width.toFloat()
+                    val hitH = view.height.toFloat()
+                    val grabLeft = when {
+                        !vertical -> (hitW - grabW) * 0.5f
+                        committedEdge == GameSidebarEdge.LEFT -> 0f
+                        else -> hitW - grabW
+                    }
+                    val grabTop = when {
+                        vertical -> (hitH - grabH) * 0.5f
+                        committedEdge == GameSidebarEdge.TOP -> 0f
+                        else -> hitH - grabH
+                    }
+                    if (event.x < grabLeft || event.x > grabLeft + grabW ||
+                        event.y < grabTop || event.y > grabTop + grabH
+                    ) {
+                        return@setOnTouchListener false
+                    }
                     downRawX = event.rawX
                     downRawY = event.rawY
                     downEdge = committedEdge
@@ -1576,13 +1590,10 @@ class HorizonSidebarOverlay(
                         updateHandleHitZonePosition(width, height)
                         applyMorphFrame()
                         onEdgeCommitted(committedEdge, liveFraction)
-                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        val dist = abs(event.rawX - downRawX) + abs(event.rawY - downRawY)
-                        if (dist <= touchSlopPx * 1.5f) {
-                            view.performClick()
-                            expand()
-                        }
                     }
+                    // A tap on the handle no longer opens the sidebar: like Samsung's and Xiaomi's
+                    // edge panels, only an inward swipe from the edge does. (Long-press still moves
+                    // the handle.)
                     true
                 }
                 else -> false

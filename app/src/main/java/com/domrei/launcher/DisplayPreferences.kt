@@ -34,7 +34,8 @@ class DisplayPreferences(
             .apply()
     }
 
-    fun loadIgnoreNotch(): Boolean = loadBoolean(KEY_IGNORE_NOTCH, DEFAULT_IGNORE_NOTCH)
+    // Notch handling is no longer user-configurable: always extend the screen under the notch.
+    fun loadIgnoreNotch(): Boolean = true
 
     fun saveIgnoreNotch(value: Boolean) = saveBoolean(KEY_IGNORE_NOTCH, value)
 
@@ -78,7 +79,7 @@ class DisplayPreferences(
         private const val KEY_SUSTAINED_PERF = "sustained_performance_mode"
         const val HORIZON_MIN_RES_SCALE = 50
         const val DEFAULT_RES_SCALE = 100
-        const val DEFAULT_IGNORE_NOTCH = false
+        const val DEFAULT_IGNORE_NOTCH = true
         const val DEFAULT_USE_ANGLE = false
         const val DEFAULT_SURFACE_VSYNC = false
         const val DEFAULT_SUSTAINED_PERF = false

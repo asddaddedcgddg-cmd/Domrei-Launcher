@@ -1263,6 +1263,7 @@ pub fn import(
     inputs: &Inputs,
     server_jar: Option<&Path>,
     log: Log,
+    libraries: bool,
 ) -> Result<(), String> {
     let files = game_files(minecraft, &lock.version).with(inputs, &lock.version);
     let manifest = import_manifest(lock, &files)?;
@@ -1291,13 +1292,19 @@ pub fn import(
         "Imported client {id} from {}",
         files.client.display()
     ));
-    let client_libraries = import_client_libraries(
-        &files.libraries,
-        &manifest,
-        &lock.directory,
-        &files.hint(&lock.version),
-        log,
-    )?;
+    let client_libraries = if libraries {
+        import_client_libraries(
+            &files.libraries,
+            &manifest,
+            &lock.directory,
+            &files.hint(&lock.version),
+            log,
+        )?
+    } else {
+        // Android's Java-free passes never run the exporters: the jars are not imported or
+        // verified, so the launcher does not have to download them.
+        Vec::new()
+    };
     // Prism Launcher never downloads the server jar. Its client jar contains every server class
     // (and Prism's libraries are a superset of the server bundle's), so the client jar is the
     // server side of exporters and the data generator instead.
@@ -1428,7 +1435,7 @@ pub(crate) fn reuse_verified(
             java_major: lock.java_major,
             directory,
         };
-        let found = verify(&candidate)?;
+        let found = verify(&candidate, true)?;
         let client = client_libraries(&candidate, &found.manifest)?;
         Ok((found, client))
     };
@@ -1491,7 +1498,7 @@ pub(crate) fn reuse_verified(
                 "",
             )?;
         }
-        let found = verify(&lock)?;
+        let found = verify(&lock, true)?;
         let client_libraries = client_libraries(&lock, &found.manifest)?;
         write_import_metadata(
             &root,
@@ -1514,7 +1521,7 @@ pub(crate) fn reuse_verified(
     Ok(None)
 }
 
-pub fn verify(lock: &Lock) -> Result<Artifacts, String> {
+pub fn verify(lock: &Lock, libraries: bool) -> Result<Artifacts, String> {
     let manifest_path = lock.directory.join("manifest.json");
     if !manifest_path.exists() {
         return Err(format!(
@@ -1564,7 +1571,11 @@ pub fn verify(lock: &Lock) -> Result<Artifacts, String> {
         // Prism keeps no server jar: the client jar is the server side (its classes are a
         // superset of the bundled server's), and the client libraries are its classpath.
         jars.insert("server", client);
-        let libraries = client_libraries(lock, &manifest)?;
+        let libraries = if libraries {
+            client_libraries(lock, &manifest)?
+        } else {
+            Vec::new()
+        };
         return Ok(Artifacts {
             manifest,
             jars,
@@ -1596,13 +1607,17 @@ pub fn verify(lock: &Lock) -> Result<Artifacts, String> {
     }
     jars.insert("server", game);
     let entries = bundle_entries(&mut archive, "META-INF/libraries.list")?;
-    let libraries = crate::pool::map(&entries, |(checksum, _, path, relative)| {
-        let library = lock.directory.join("libraries/server").join(path);
-        if !library.exists() || digest(&library, "sha256")? != *checksum {
-            return Err(format!("Dependency checksum changed: {relative}"));
-        }
-        Ok(library)
-    })?;
+    let libraries = if libraries {
+        crate::pool::map(&entries, |(checksum, _, path, relative)| {
+            let library = lock.directory.join("libraries/server").join(path);
+            if !library.exists() || digest(&library, "sha256")? != *checksum {
+                return Err(format!("Dependency checksum changed: {relative}"));
+            }
+            Ok(library)
+        })?
+    } else {
+        Vec::new()
+    };
     Ok(Artifacts {
         manifest,
         jars,
@@ -1750,7 +1765,7 @@ mod tests {
         .unwrap();
         assert!(reuse_imported(&fixture.target, &|_| {}).unwrap());
         let lock = Lock::read(&fixture.target).unwrap();
-        let artifacts = verify(&lock).unwrap();
+        let artifacts = verify(&lock, true).unwrap();
         assert_eq!(
             client_libraries(&lock, &artifacts.manifest).unwrap().len(),
             1
@@ -1850,7 +1865,7 @@ mod tests {
         .unwrap();
         assert!(!reuse_imported(&fixture.target, &|_| {}).unwrap());
         lock.directory = fixture.imported(&fixture.source);
-        assert!(verify(&lock).is_ok());
+        assert!(verify(&lock, true).is_ok());
     }
 
     #[test]
@@ -2078,10 +2093,11 @@ mod tests {
                 &Inputs::default(),
                 Some(&server),
                 &|_| {},
+                true,
             )
         };
         let imported = || {
-            let manifest = verify(&lock).unwrap().manifest;
+            let manifest = verify(&lock, true).unwrap().manifest;
             client_libraries(&lock, &manifest).unwrap().len()
         };
 
@@ -2203,8 +2219,8 @@ mod tests {
             prism.join("libraries/com/mojang/minecraft/9.9/minecraft-9.9-client.jar")
         );
 
-        import(&fixture.target, &lock, None, &inputs, None, &|_| {}).unwrap();
-        let found = verify(&lock).unwrap();
+        import(&fixture.target, &lock, None, &inputs, None, &|_| {}, true).unwrap();
+        let found = verify(&lock, true).unwrap();
         assert!(found.manifest_from_prism);
         assert!(found.server_from_client);
         assert_eq!(found.jars["server"], found.jars["client"]);
@@ -2297,12 +2313,13 @@ mod tests {
                 &Inputs::default(),
                 Some(&server),
                 &|_| {},
+                true,
             )
         };
 
         for chosen in [atlauncher.clone(), atlauncher.join("instances/Minecraft99")] {
             prepare(&chosen).unwrap();
-            let artifacts = verify(&lock).unwrap();
+            let artifacts = verify(&lock, true).unwrap();
             assert_eq!(fs::read(&artifacts.jars["client"]).unwrap(), client);
             assert_eq!(
                 client_libraries(&lock, &artifacts.manifest).unwrap().len(),
@@ -2374,11 +2391,12 @@ mod tests {
                 inputs,
                 Some(&server),
                 &|_| {},
+                true,
             )
         };
 
         prepare(&inputs).unwrap();
-        let artifacts = verify(&lock).unwrap();
+        let artifacts = verify(&lock, true).unwrap();
         assert_eq!(fs::read(&artifacts.jars["client"]).unwrap(), client);
         assert_eq!(
             client_libraries(&lock, &artifacts.manifest).unwrap().len(),

@@ -132,7 +132,7 @@ wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
 # Source retention only: not compiled/tested on the fork; incompatible with typed residency.
 # Do not enable (including via --all-features); integration is tracked in arismoko/horizon#3491.
 upstream-parallel-mobs = ["horizon-gameplay/upstream-parallel-mobs"]
-default = ["audio", "controllers", "horizon-extras"]
+default = ["audio", "controllers", "horizon-extras", "friends"]
 # Scoped trait-mod installation for a mod's own tests.
 testing = []
 # Per-level-tick state digest for determinism checks (game/state_digest.rs).
@@ -149,7 +149,11 @@ controllers = ["horizon-client-lib/controllers", "dep:gilrs", "dep:horizon-duals
 # them; there is no switch. `grep -rn horizon-extras crates/` lists
 # every place it gates. Without it (`--no-default-features --features audio,controllers`) the
 # client is best effort: CI builds only the default.
-horizon-extras = ["friends"]
+#
+# Kept separate from `friends`: the Android build wants the Settings and Mods pages but cannot
+# afford the TLS-heavy friends code (bionic's 128 TLS keys). `default` enables both, so a normal
+# desktop build is unchanged.
+horizon-extras = []
 # Play with Friends: sharing a world behind an invite code (game/friends.rs). Joining one is
 # horizon-friends' `game` side, which horizon-official registers (`horizon_hooks::tunnel`).
 friends = ["dep:horizon-friends"]

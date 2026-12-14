@@ -8,7 +8,6 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -16,27 +15,22 @@ import kotlin.math.roundToInt
  * the empty-space look layer (inside its own ViewGroup, so Android's split dispatch can route one
  * finger to the look layer and another to a button in either press order).
  *
- * This class supplies the look/click/cursor behaviour that the Java engine gets from its game
- * surface, and draws the optional virtual pointer.
+ * Over the world this supplies camera look and the client's dynamic gestures. Over a screen it is
+ * a plain mouse: a touch presses at its position, drags the cursor with the finger (or, in mouse
+ * mode, the drawn pointer), and releases on lift. Menus therefore scroll only when their own
+ * slider bar is dragged — there is no drag-anywhere scrolling to confuse the pointer.
  */
 internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
     /** An empty-screen touch moved. Absolute position in the view's pixels, and whether it is down. */
     var onPointer: ((x: Float, y: Float, down: Boolean) -> Unit)? = null
 
-    /** An empty-screen tap ended without a drag: a click at this position. */
-    var onTap: ((x: Float, y: Float) -> Unit)? = null
+    /** A left mouse button edge for screens: pressed on touch-down, released on touch-up. */
+    var onMouseButton: ((pressed: Boolean) -> Unit)? = null
 
     /** An empty-screen drag moved by this much since the previous one: camera look. */
     var onLook: ((dx: Float, dy: Float) -> Unit)? = null
 
-    /**
-     * A menu drag scrolled by this many pixels (horizontal, vertical); positive is content-moving
-     * (dragging down reveals what is above). The client turns a fraction of a wheel line into a
-     * matching number of list pixels, so the content follows the finger instead of jumping a row.
-     */
-    var onScroll: ((dx: Float, dy: Float) -> Unit)? = null
-
-    /** When on, drags move the drawn pointer and a tap clicks at it instead of turning the view. */
+    /** When on, drags move the drawn pointer and a tap clicks at it instead of following the finger. */
     var mouseMode: Boolean = false
         set(value) {
             if (field == value) return
@@ -65,6 +59,7 @@ internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
 
     private var activeId = MotionEvent.INVALID_POINTER_ID
     private var cursorPointer = MotionEvent.INVALID_POINTER_ID
+    private var leftButtonDown = false
     private var lastX = 0f
     private var lastY = 0f
     private var downX = 0f
@@ -76,41 +71,11 @@ internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
     private var cursorY = 0f
     private var cursorPlaced = false
 
-    /**
-     * The finger has moved past the touch slop since it went down, so the drag counts as a scroll
-     * now rather than a wobble around the tap point. [cursorTouch] keeps the pointer still until
-     * then: a tap lands exactly where it was aimed, and the start of a straight drag is not lost.
-     */
-    private var cursorDragged = false
-
-    /** The fingers scrolling a menu, by pointer id (one may be lifting while another scrolls on). */
-    private val scrollTouches = HashMap<Int, ScrollTouch>()
-
-    /** The finger's velocity over the last moments of a menu drag, for the fling after it lifts. */
-    private val samples = ArrayList<Sample>(8)
-    private var flingX = 0f
-    private var flingY = 0f
-    private var flingPosted = false
-    private val flingTick = object : Runnable {
-        override fun run() {
-            // One frame at 60 Hz. The velocity decays like a list's (0.95 a frame) and the fling
-            // stops below a slow drift, so it never runs off on its own.
-            flingX *= 0.95f
-            flingY *= 0.95f
-            val dx = flingX / 60f
-            val dy = flingY / 60f
-            if (abs(flingX) < 30f && abs(flingY) < 30f) {
-                flingX = 0f
-                flingY = 0f
-                flingPosted = false
-                return
-            }
-            onScroll?.invoke(dx, dy)
-            postOnAnimationDelayed(this, 16)
-        }
-    }
-
-    private class Sample(val time: Long, val x: Float, val y: Float)
+    // Mouse mode: a quick drag only moves the drawn pointer; holding it down first (this long)
+    // presses the left button, so a hold-and-drag drags a slider instead of clicking where it ends.
+    private var cursorPressed = false
+    private var cursorMoved = false
+    private var pendingCursorPress: Runnable? = null
 
     private val cursorDrawable: Drawable? by lazy {
         resources.getDrawable(R.drawable.mouse_cursor, null)
@@ -124,11 +89,6 @@ internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
             cursorY = h / 2f
             cursorPlaced = true
         }
-    }
-
-    override fun onDetachedFromWindow() {
-        stopFling()
-        super.onDetachedFromWindow()
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -162,17 +122,6 @@ internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = event.actionIndex
                 val id = event.getPointerId(index)
-                if (menu) {
-                    // A menu: every finger dragging the list is its own scroll, so a second thumb
-                    // scrolls on while the first stays down.
-                    scrollTouches[id] = ScrollTouch(
-                        x = event.getX(index),
-                        y = event.getY(index),
-                        time = event.eventTime,
-                    )
-                    stopFling()
-                    return true
-                }
                 if (activeId == MotionEvent.INVALID_POINTER_ID) {
                     activeId = id
                     lastX = event.getX(index)
@@ -180,17 +129,19 @@ internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
                     downX = lastX
                     downY = lastY
                     dragged = false
-                    stopFling()
-                    HorizonLog.note("touch down at ${lastX.toInt()},${lastY.toInt()}")
-                    onPointer?.invoke(lastX, lastY, true)
+                    if (menu) {
+                        // A screen: press where the finger landed. Holding and dragging then drags
+                        // whatever is under it (a list's slider bar); lifting clicks.
+                        onPointer?.invoke(lastX, lastY, true)
+                        pressLeftButton()
+                    } else {
+                        HorizonLog.note("touch down at ${lastX.toInt()},${lastY.toInt()}")
+                        onPointer?.invoke(lastX, lastY, true)
+                    }
                 }
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (menu) {
-                    scrollMove(event)
-                    return true
-                }
                 val index =
                     if (activeId != MotionEvent.INVALID_POINTER_ID) event.findPointerIndex(activeId) else -1
                 if (index < 0) return true
@@ -205,14 +156,18 @@ internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
                 val dx = x - lastX
                 val dy = y - lastY
                 if (dx != 0f || dy != 0f) {
-                    if (!gesture || dragged) {
-                        // In gesture mode a turn only starts past the tap slop, so a still finger
-                        // can become a hold instead of being read as a camera drag.
-                        onLook?.invoke(dx, dy)
+                    if (menu) {
+                        onPointer?.invoke(x, y, true)
+                    } else {
+                        if (!gesture || dragged) {
+                            // In gesture mode a turn only starts past the tap slop, so a still
+                            // finger can become a hold instead of being read as a camera drag.
+                            onLook?.invoke(dx, dy)
+                        }
+                        // In gesture mode the client tracks the down/up edges itself; sending a
+                        // pointer on every move would restart its tap timer.
+                        if (!gesture) onPointer?.invoke(x, y, true)
                     }
-                    // In gesture mode the client tracks the down/up edges itself; sending a
-                    // pointer on every move would restart its tap timer.
-                    if (!gesture) onPointer?.invoke(x, y, true)
                 }
                 lastX = x
                 lastY = y
@@ -221,86 +176,40 @@ internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
                 val index = event.actionIndex
                 val id = event.getPointerId(index)
-                if (menu) {
-                    val touch = scrollTouches.remove(id)
-                    if (touch != null && touch.flung) startFling(touch)
-                    return true
-                }
                 if (id == activeId) {
-                    finishLook(event.getX(index), event.getY(index))
+                    if (menu) {
+                        onPointer?.invoke(event.getX(index), event.getY(index), false)
+                        releaseLeftButton()
+                        activeId = MotionEvent.INVALID_POINTER_ID
+                    } else {
+                        finishLook(event.getX(index), event.getY(index))
+                    }
                 }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 if (activeId != MotionEvent.INVALID_POINTER_ID) {
                     onPointer?.invoke(lastX, lastY, false)
+                    releaseLeftButton()
                     activeId = MotionEvent.INVALID_POINTER_ID
                 }
-                scrollTouches.clear()
-                samples.clear()
                 return true
             }
         }
         return false
     }
 
-    /** One finger scrolling a menu: where it last was, and whether it dragged (so it flings). */
-    private class ScrollTouch(var x: Float, var y: Float, var time: Long, var flung: Boolean = false)
-
-    /**
-     * Every menu finger that dragged. A split stream carries only the finger that came down later,
-     * so the same finger can appear in several `ACTION_MOVE`s (one per stream), which still sum
-     * up to its true movement because each step is measured from where it was left.
-     */
-    private fun scrollMove(event: MotionEvent) {
-        for (index in 0 until event.pointerCount) {
-            val touch = scrollTouches[event.getPointerId(index)] ?: continue
-            val x = event.getX(index)
-            val y = event.getY(index)
-            val dx = x - touch.x
-            val dy = y - touch.y
-            touch.x = x
-            touch.y = y
-            touch.time = event.eventTime
-            if (dx != 0f || dy != 0f) {
-                // Every pixel goes at once, so the content follows the finger instead of
-                // jumping a row after it has travelled a wheel notch.
-                onScroll?.invoke(dx, dy)
-                addSample(event.eventTime, x, y)
-                touch.flung = true
-            }
-        }
-    }
-
-    /**
-     * The HUD window is going away mid-gesture (the IME took the screen): drop held input.
-     * A fling stops, because a pointer down or a resize cancels a list's motion in Android.
-     */
-    fun cancelTouches() {
-        if (activeId != MotionEvent.INVALID_POINTER_ID) {
-            onPointer?.invoke(lastX, lastY, false)
-            activeId = MotionEvent.INVALID_POINTER_ID
-        }
-        if (cursorPointer != MotionEvent.INVALID_POINTER_ID) {
-            onPointer?.invoke(cursorX, cursorY, false)
-            cursorPointer = MotionEvent.INVALID_POINTER_ID
-        }
-        scrollTouches.clear()
-        samples.clear()
-        stopFling()
-    }
-
     private fun finishLook(x: Float, y: Float) {
         HorizonLog.note("touch up (dragged=$dragged)")
         onPointer?.invoke(x, y, false)
-        // Over the world, tapping is the gesture's job (place/attack/break/use) and is only run
-        // when the Gesture switch is on; with it off a world tap acts on nothing. In a menu a tap
-        // still clicks where it is.
-        if (!dragged && cursorAllowed()) onTap?.invoke(x, y)
         activeId = MotionEvent.INVALID_POINTER_ID
     }
 
-    /** Mouse mode: a drag moves the drawn pointer, a tap clicks where it is. */
+    /**
+     * Mouse mode. Moving the finger carries the drawn pointer without pressing anything, so a swipe
+     * never clicks. Holding still for [CURSOR_HOLD_MS] presses the left button, so a **hold and
+     * drag** drags a slider (or an item) under the pointer. A quick tap (no movement) clicks.
+     */
     private fun cursorTouch(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -311,14 +220,23 @@ internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
                 downY = event.getY(index)
                 lastX = downX
                 lastY = downY
-                cursorDragged = false
-                stopFling()
+                cursorPressed = false
+                cursorMoved = false
                 if (!cursorPlaced && width > 0 && height > 0) {
                     cursorX = width / 2f
                     cursorY = height / 2f
                     cursorPlaced = true
                 }
                 invalidate()
+                onPointer?.invoke(cursorX, cursorY, true)
+                // Press only after the finger has held still: a drag that starts at once is a move.
+                cancelPendingCursorPress()
+                pendingCursorPress = Runnable {
+                    pendingCursorPress = null
+                    cursorPressed = true
+                    onPointer?.invoke(cursorX, cursorY, true)
+                    pressLeftButton()
+                }.also { postDelayed(it, CURSOR_HOLD_MS) }
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -326,15 +244,10 @@ internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
                 if (index < 0) return true
                 val x = event.getX(index)
                 val y = event.getY(index)
-                if (!cursorDragged && (abs(x - downX) > slop || abs(y - downY) > slop)) {
-                    cursorDragged = true
-                }
-                // A drag that scrolls a list holds the pointer still: the rows follow the finger,
-                // and the pointer must not slide the list's buttons while it moves.
-                if (!cursorDragged) {
-                    lastX = x
-                    lastY = y
-                    return true
+                if (!cursorPressed && (abs(x - downX) > slop || abs(y - downY) > slop)) {
+                    // Moved before the hold: this is a pointer move, never a click or a drag.
+                    cursorMoved = true
+                    cancelPendingCursorPress()
                 }
                 val dx = (x - lastX) * pointerSpeed
                 val dy = (y - lastY) * pointerSpeed
@@ -345,82 +258,80 @@ internal class HorizonTouchRoot(context: Context) : FrameLayout(context) {
                     cursorY = (cursorY + dy).coerceIn(0f, (height - 1).coerceAtLeast(0).toFloat())
                     invalidate()
                     onPointer?.invoke(cursorX, cursorY, true)
-                    // The pointer stays where it is, so dragging it over a screen scrolls the
-                    // screen without also dragging whatever the pointer happens to touch.
-                    onScroll?.invoke(dx, dy)
-                    addSample(event.eventTime, x, y)
                 }
                 return true
             }
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
                 val index = event.actionIndex
                 if (event.getPointerId(index) != cursorPointer) return true
+                cancelPendingCursorPress()
                 onPointer?.invoke(cursorX, cursorY, false)
-                if (!cursorDragged) {
-                    onTap?.invoke(cursorX, cursorY)
-                } else {
-                    // Dragging the pointer scrolls; the list then carries on like a finger's.
-                    startFling(ScrollTouch(0f, 0f, event.eventTime))
+                if (cursorPressed) {
+                    releaseLeftButton()
+                    cursorPressed = false
+                } else if (!cursorMoved) {
+                    // A tap with no movement: one click at the pointer.
+                    onPointer?.invoke(cursorX, cursorY, true)
+                    onMouseButton?.invoke(true)
+                    onMouseButton?.invoke(false)
+                    onPointer?.invoke(cursorX, cursorY, false)
                 }
                 cursorPointer = MotionEvent.INVALID_POINTER_ID
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                cancelPendingCursorPress()
                 if (cursorPointer != MotionEvent.INVALID_POINTER_ID) {
                     onPointer?.invoke(cursorX, cursorY, false)
+                    if (cursorPressed) {
+                        releaseLeftButton()
+                        cursorPressed = false
+                    }
                     cursorPointer = MotionEvent.INVALID_POINTER_ID
                 }
-                scrollTouches.clear()
-                samples.clear()
                 return true
             }
         }
         return false
     }
 
-    /** Keeps the last few finger positions: the fling reads the speed from them, not the last gap. */
-    private fun addSample(time: Long, x: Float, y: Float) {
-        samples.add(Sample(time, x, y))
-        // Only the last 220 ms can be read for the 80 ms window above.
-        while (samples.size > 8 && time - samples.first().time > 220) samples.removeAt(0)
-        while (samples.size > 40) samples.removeAt(0)
+    private fun cancelPendingCursorPress() {
+        pendingCursorPress?.let { removeCallbacks(it) }
+        pendingCursorPress = null
     }
 
-    /**
-     * Carries the scroll on after the finger lifts, like a list's fling. The speed comes from the
-     * samples over the last 80 ms so a single slow final move cannot stall or launch it. Only a
-     * finger that scrolled a menu flings; a pointer drag does not.
-     */
-    private fun startFling(touch: ScrollTouch) {
-        val recent = samples.filter { it.time <= touch.time }
-        val newest = recent.lastOrNull() ?: return
-        val oldest = recent.firstOrNull { newest.time - it.time <= 80 } ?: recent.first()
-        val dt = (newest.time - oldest.time) / 1000f
-        if (dt <= 0f) return
-        flingX = (newest.x - oldest.x) / dt * FLING_GAIN
-        flingY = (newest.y - oldest.y) / dt * FLING_GAIN
-        samples.clear()
-        if (abs(flingX) < 120f && abs(flingY) < 120f) return
-        if (!flingPosted) {
-            flingPosted = true
-            postOnAnimation(flingTick)
-        }
+    private fun pressLeftButton() {
+        if (leftButtonDown) return
+        leftButtonDown = true
+        onMouseButton?.invoke(true)
     }
 
-    private fun stopFling() {
-        if (flingPosted) {
-            removeCallbacks(flingTick)
-            flingPosted = false
+    private fun releaseLeftButton() {
+        if (!leftButtonDown) return
+        leftButtonDown = false
+        onMouseButton?.invoke(false)
+    }
+
+    /** The HUD window is going away mid-touch (the IME took the screen): drop held input. */
+    fun cancelTouches() {
+        cancelPendingCursorPress()
+        if (activeId != MotionEvent.INVALID_POINTER_ID) {
+            onPointer?.invoke(lastX, lastY, false)
+            releaseLeftButton()
+            activeId = MotionEvent.INVALID_POINTER_ID
         }
-        flingX = 0f
-        flingY = 0f
-        samples.clear()
+        if (cursorPointer != MotionEvent.INVALID_POINTER_ID) {
+            onPointer?.invoke(cursorX, cursorY, false)
+            releaseLeftButton()
+            cursorPressed = false
+            cursorPointer = MotionEvent.INVALID_POINTER_ID
+        }
     }
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
     private companion object {
-        /** Keep 20 % of the finger's speed: a list flings, it does not run away. */
-        const val FLING_GAIN = 0.2f
+        /** How long the pointer must hold still before it presses the left button. */
+        const val CURSOR_HOLD_MS = 200L
     }
 }

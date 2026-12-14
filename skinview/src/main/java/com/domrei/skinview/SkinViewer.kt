@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -16,7 +17,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 /**
  * Interactive 3D Minecraft skin viewer.
  *
- * @param skin skin texture (64x64, legacy 64x32 or HD). `null` shows a generated default skin.
+ * @param skin skin texture (64x64, legacy 64x32 or HD). `null` shows the bundled `default.png`.
  * @param cape optional cape texture (64x32 or legacy 22x17).
  * @param nameTag optional floating Minecraft nametag above player head.
  * @param config every visual/behavior option; see [SkinViewerConfig].
@@ -36,7 +37,10 @@ fun SkinViewer(
     val effectiveConfig = remember(config, nameTag) {
         if (nameTag != null) config.copy(nameTag = nameTag) else config
     }
-    val fallbackSkin = remember(skin == null) { if (skin == null) DefaultSkin.create() else null }
+    val context = LocalContext.current
+    val fallbackSkin = remember(skin == null) {
+        if (skin == null) runCatching { SkinUtils.fromAsset(context, SkinUtils.DEFAULT_SKIN_ASSET) }.getOrNull() else null
+    }
     val resolvedSkin = skin ?: fallbackSkin
     val lifecycleOwner = LocalLifecycleOwner.current
     var lifecycleResumed by remember { mutableStateOf(true) }

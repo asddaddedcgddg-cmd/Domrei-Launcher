@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Exclude specific shared preferences that contain GCM registration Id -->
+    <!-- Player data lives in getExternalFilesDir(): instances, worlds and prepared Horizon
+         resources. Include it so deleting only the app and reinstalling it under the same package
+         name restores everything instead of forcing a re-download and re-prepare. -->
+    <include domain="external" path="." />
+    <!-- Session files and logs are regenerated on every launch, so do not spend backup quota on
+         them. -->
+    <exclude domain="external" path="logs/" />
+    <exclude domain="external" path="horizon/tmp/" />
 </full-backup-content>

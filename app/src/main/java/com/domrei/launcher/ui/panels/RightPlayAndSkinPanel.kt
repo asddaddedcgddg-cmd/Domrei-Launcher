@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -146,6 +147,7 @@ fun RightPlayAndSkinPanel(
         instances.firstOrNull { it.id == selectedInstanceId } ?: instances.firstOrNull()
     }
     val selectedInstanceName = selectedInstance?.name.orEmpty()
+    val appContext = LocalContext.current
 
     // Same container smoothly springs between 56dp x 56dp Change button and 300dp x full-height Instance List panel
     val resizeSpec = spring<Dp>(
@@ -321,6 +323,12 @@ fun RightPlayAndSkinPanel(
                             } else {
                                 stringResource(R.string.instance_subtitle_vanilla, instance.mcVersion)
                             }
+                            val playStats = instancePlayStatsLabel(appContext, instance)
+                            val subtitleWithStats = if (playStats != null) {
+                                "$instanceSubtitle · $playStats"
+                            } else {
+                                instanceSubtitle
+                            }
                             val itemShape = uiShapes.container
                             val itemBgState = animateColorAsState(
                                 targetValue = when {
@@ -398,7 +406,7 @@ fun RightPlayAndSkinPanel(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = instanceSubtitle,
+                                            text = subtitleWithStats,
                                             color = colors.white.copy(alpha = 0.52f),
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontSize = 10.sp,

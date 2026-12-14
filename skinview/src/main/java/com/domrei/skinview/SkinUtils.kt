@@ -18,6 +18,9 @@ import java.net.URL
 /** Helpers to load and normalize Minecraft skin / cape textures. */
 object SkinUtils {
 
+    /** The bundled classic default skin, used whenever a player has no skin of their own. */
+    const val DEFAULT_SKIN_ASSET = "default.png"
+
     /** Decode a skin from an asset file, e.g. `"skins/my_skin.png"`. */
     fun fromAsset(context: Context, path: String): Bitmap =
         context.assets.open(path).use { fromStream(it) }

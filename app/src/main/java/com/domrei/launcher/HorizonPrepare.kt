@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
 /**
@@ -24,6 +25,12 @@ import java.util.zip.ZipFile
 internal object HorizonPrepare {
     private const val BUNDLED = "lib/arm64-v8a/libhorizon_prepare.so"
     private const val EXECUTABLE = "horizon-prepare"
+
+    /** `--check` reads a manifest and a few stamps; a minute is already generous. */
+    private const val CHECK_TIMEOUT_MS = 60_000L
+
+    /** The importing passes copy assets/sounds and can legitimately take a while. */
+    private const val PREPARE_TIMEOUT_MS = 10 * 60_000L
 
     /**
      * The preparer's inputs for the Java-free passes: the pins (its root), the launcher's downloaded
@@ -136,40 +143,53 @@ internal object HorizonPrepare {
     }
 
     private suspend fun runPreparer(context: Context, arguments: List<String>): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val process = ProcessBuilder(
-                    listOf(executable(context).absolutePath) + arguments,
-                ).redirectErrorStream(true).start()
-                val output = process.inputStream.bufferedReader().use { it.readText() }
-                val code = process.waitFor()
-                if (code != 0) {
-                    error(
-                        output.lineSequence().map { it.trim() }
-                            .firstOrNull { it.isNotEmpty() }
-                            ?: "horizon-prepare exited with status $code",
-                    )
+        run(context, arguments, PREPARE_TIMEOUT_MS)
+
+    /**
+     * Runs the preparer with a hard time limit. stdout/stderr are drained on their own thread so a
+     * full pipe can never deadlock the wait, and a process that never returns is killed and reported
+     * instead of leaving the progress bar stuck forever (a denied `Android/data` read can block the
+     * preparer on some devices).
+     */
+    private suspend fun run(
+        context: Context,
+        arguments: List<String>,
+        timeoutMs: Long,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            HorizonLog.note("horizon-prepare ${arguments.joinToString(" ")}")
+            val command = listOf(executable(context).absolutePath) + arguments
+            val process = ProcessBuilder(command).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val drain = Thread {
+                process.inputStream.bufferedReader().use { input ->
+                    input.lineSequence().forEach { line ->
+                        synchronized(output) { output.appendLine(line) }
+                    }
                 }
+            }.apply { isDaemon = true }
+            drain.start()
+            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                drain.join(2_000)
+                error(
+                    "horizon-prepare ${arguments.firstOrNull() ?: ""} timed out after " +
+                        "${timeoutMs / 1000}s",
+                )
+            }
+            drain.join(2_000)
+            val text = synchronized(output) { output.toString() }
+            val code = process.exitValue()
+            if (code != 0) {
+                error(
+                    text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+                        ?: "horizon-prepare exited with status $code",
+                )
             }
         }
+    }
 
     /** Verifies `resources` with `horizon-prepare --check`; no Java is started. */
     suspend fun check(context: Context, root: File, resources: File): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val process = ProcessBuilder(
-                    listOf(executable(context).absolutePath, "--check") + inputs(root, resources),
-                ).redirectErrorStream(true).start()
-                val output = process.inputStream.bufferedReader().use { it.readText() }
-                val code = process.waitFor()
-                if (code != 0) {
-                    error(
-                        output.lineSequence()
-                            .map { it.trim() }
-                            .firstOrNull { it.isNotEmpty() }
-                            ?: "Horizon resources are not prepared (horizon-prepare --check exited $code)",
-                    )
-                }
-            }
-        }
+        run(context, listOf("--check") + inputs(root, resources), CHECK_TIMEOUT_MS)
 }

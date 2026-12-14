@@ -18,6 +18,16 @@
     <string name="instance_subtitle_vanilla">%1$s • Vanilla</string>
     <string name="instance_subtitle_fabric">%1$s • Fabric %2$s</string>
     <string name="instance_subtitle_horizon">%1$s • Horizon</string>
+    <string name="instance_play_stats_both">Played %1$s · %2$s</string>
+    <string name="instance_play_stats_duration">Played %1$s</string>
+    <string name="instance_play_stats_last">Last played %1$s</string>
+    <string name="instance_play_duration_hours_minutes">%1$dh %2$dm</string>
+    <string name="instance_play_duration_hours">%1$dh</string>
+    <string name="instance_play_duration_minutes">%1$dm</string>
+    <string name="instance_play_relative_now">just now</string>
+    <string name="instance_play_relative_minutes">%1$dm ago</string>
+    <string name="instance_play_relative_hours">%1$dh ago</string>
+    <string name="instance_play_relative_days">%1$dd ago</string>
     <string name="no_instances_installed">No instances installed yet</string>
     <string name="no_instance_selected">No Instance</string>
 
@@ -161,7 +171,7 @@
     <string name="settings_current_renderer_prefix">Current:</string>
     <string name="settings_ignore_notch_title">Ignore notch</string>
     <string name="settings_ignore_notch_description">Ignores the notch and extends the screen under it. Gives you a more immersive experience.</string>
-    <string name="settings_res_scale_title">Resolution Scaler</string>
+    <string name="settings_res_scale_title">Resolution Scale</string>
     <string name="settings_res_scale_description">Adjust the rendering resolution scale to trade sharpness for higher FPS and lower thermal load.</string>
     <string name="settings_sustained_perf_title">Enable sustained performance mode</string>
     <string name="settings_sustained_perf_description">Limit thermal throttling by limiting peak performance.</string>
@@ -247,7 +257,7 @@
     <string name="editor_prop_joystick_title">Edit Joystick</string>
     <string name="editor_prop_deadzone">Deadzone</string>
     <string name="editor_prop_label">Label</string>
-    <string name="editor_prop_key">Key Binding</string>
+    <string name="editor_prop_key">Key Mapping</string>
     <string name="editor_prop_width">Width (dp)</string>
     <string name="editor_prop_height">Height (dp)</string>
     <string name="editor_prop_size">Size (dp)</string>

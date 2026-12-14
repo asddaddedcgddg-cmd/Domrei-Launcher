@@ -579,6 +579,9 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         Saves,
                         "Reuses the pack shadow map when sun, view and world match. Off by default.",
                     ),
+                    // Android cannot offer it: enabling it made the next launch fail to join a
+                    // world, so the option is hidden and the saved value is read as Off.
+                    #[cfg(not(target_os = "android"))]
                     h(
                         H::RayTracing,
                         High,

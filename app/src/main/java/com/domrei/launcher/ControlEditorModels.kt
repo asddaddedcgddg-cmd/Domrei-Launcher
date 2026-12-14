@@ -12,6 +12,8 @@ enum class ControlBindingType {
     MOUSE_LEFT,
     MOUSE_RIGHT,
     MOUSE_MIDDLE,
+    MOUSE_SCROLL_UP,
+    MOUSE_SCROLL_DOWN,
 }
 
 /** Single selectable key or mouse action in the control property editor. */
@@ -21,7 +23,23 @@ data class ControlKeyOption(
     val displayName: String,
     val bindingType: ControlBindingType,
     val glfwKeyCode: Int,
+    /** Relative on-screen keyboard key width (1 = a normal letter key). */
+    val widthUnits: Float = 1f,
 )
+
+/** One input a virtual button sends: a keyboard key or a mouse button. */
+@Immutable
+data class ControlBinding(
+    val type: ControlBindingType,
+    val glfwKeyCode: Int,
+) {
+    /**
+     * A placeholder that keeps a mapping slot's position but sends nothing. Used so that a slot the
+     * player configured stays in the column they clicked instead of sliding to the left.
+     */
+    val isUnbound: Boolean
+        get() = type == ControlBindingType.KEY && glfwKeyCode == 0
+}
 
 /** Virtual touch button placed on the control layout editor canvas. */
 @Immutable
@@ -37,7 +55,17 @@ data class ControlButtonElement(
     val bindingType: ControlBindingType = ControlBindingType.KEY,
     val glfwKeyCode: Int = 32,
     val isToggle: Boolean = false,
-)
+    /** Every input the button sends at once (e.g. W and a left click). */
+    val bindings: List<ControlBinding> = emptyList(),
+) {
+    /**
+     * The bindings that actually fire, in slot order. Unbound placeholders are skipped, and the
+     * legacy single binding is used when [bindings] is empty.
+     */
+    val effectiveBindings: List<ControlBinding>
+        get() = (bindings.ifEmpty { listOf(ControlBinding(bindingType, glfwKeyCode)) })
+            .filterNot { it.isUnbound }
+}
 
 /** Virtual 4-way (+ optional center) D-Pad cluster placed on the editor canvas. */
 @Immutable
@@ -77,56 +105,93 @@ data class ControlLayoutDocument(
 
 /** Standard Minecraft GLFW keycodes and mouse bindings used by the launcher engine. */
 object ControlKeyCatalog {
-    val keyboardOptions: List<ControlKeyOption> = listOf(
-        ControlKeyOption("Space", "Space (Jump)", ControlBindingType.KEY, 32),
-        ControlKeyOption("Shift", "Left Shift (Sneak)", ControlBindingType.KEY, 340),
-        ControlKeyOption("Ctrl", "Left Ctrl (Sprint)", ControlBindingType.KEY, 341),
-        ControlKeyOption("E", "E (Inventory)", ControlBindingType.KEY, 69),
-        ControlKeyOption("Q", "Q (Drop)", ControlBindingType.KEY, 81),
-        ControlKeyOption("F", "F (Swap Hand)", ControlBindingType.KEY, 70),
-        ControlKeyOption("T", "T (Chat)", ControlBindingType.KEY, 84),
-        ControlKeyOption("W", "W (Forward)", ControlBindingType.KEY, 87),
-        ControlKeyOption("A", "A (Left)", ControlBindingType.KEY, 65),
-        ControlKeyOption("S", "S (Back)", ControlBindingType.KEY, 83),
-        ControlKeyOption("D", "D (Right)", ControlBindingType.KEY, 68),
-        ControlKeyOption("Esc", "Escape", ControlBindingType.KEY, 256),
-        ControlKeyOption("Tab", "Tab (Players)", ControlBindingType.KEY, 258),
-        ControlKeyOption("F1", "F1 (Hide HUD)", ControlBindingType.KEY, 290),
-        ControlKeyOption("F3", "F3 (Debug)", ControlBindingType.KEY, 292),
-        ControlKeyOption("F5", "F5 (Camera)", ControlBindingType.KEY, 294),
-        ControlKeyOption("C", "C", ControlBindingType.KEY, 67),
-        ControlKeyOption("R", "R", ControlBindingType.KEY, 82),
-        ControlKeyOption("X", "X", ControlBindingType.KEY, 88),
-        ControlKeyOption("Z", "Z", ControlBindingType.KEY, 90),
-        ControlKeyOption("1", "Hotbar 1", ControlBindingType.KEY, 49),
-        ControlKeyOption("2", "Hotbar 2", ControlBindingType.KEY, 50),
-        ControlKeyOption("3", "Hotbar 3", ControlBindingType.KEY, 51),
-        ControlKeyOption("4", "Hotbar 4", ControlBindingType.KEY, 52),
-        ControlKeyOption("5", "Hotbar 5", ControlBindingType.KEY, 53),
-        ControlKeyOption("6", "Hotbar 6", ControlBindingType.KEY, 54),
-        ControlKeyOption("7", "Hotbar 7", ControlBindingType.KEY, 55),
-        ControlKeyOption("8", "Hotbar 8", ControlBindingType.KEY, 56),
-        ControlKeyOption("9", "Hotbar 9", ControlBindingType.KEY, 57),
+    private fun key(label: String, name: String, code: Int, widthUnits: Float = 1f) =
+        ControlKeyOption(label, name, ControlBindingType.KEY, code, widthUnits)
+
+    /**
+     * A full keyboard, one inner list per row, laid out like a real keyboard. The editor draws it
+     * as rows of keys so a player can find a key by where it sits.
+     */
+    val keyboardLayout: List<List<ControlKeyOption>> = listOf(
+        // Function row: keys stretch a little so they line up above the number row.
+        listOf(
+            key("Esc", "Escape", 256, 1.15f), key("F1", "F1", 290, 1.15f), key("F2", "F2", 291, 1.15f),
+            key("F3", "F3", 292, 1.15f), key("F4", "F4", 293, 1.15f), key("F5", "F5", 294, 1.15f),
+            key("F6", "F6", 295, 1.15f), key("F7", "F7", 296, 1.15f), key("F8", "F8", 297, 1.15f),
+            key("F9", "F9", 298, 1.15f), key("F10", "F10", 299, 1.15f), key("F11", "F11", 300, 1.15f),
+            key("F12", "F12", 301, 1.15f),
+        ),
+        // Number row: 13 keys + a 2-unit Backspace = 15 units.
+        listOf(
+            key("`", "Grave", 96), key("1", "1", 49), key("2", "2", 50), key("3", "3", 51),
+            key("4", "4", 52), key("5", "5", 53), key("6", "6", 54), key("7", "7", 55),
+            key("8", "8", 56), key("9", "9", 57), key("0", "0", 48), key("-", "Minus", 45),
+            key("=", "Equals", 61), key("⌫", "Backspace", 259, 2f),
+        ),
+        // Tab row: 1.5 + 12 + 1.5 = 15 units.
+        listOf(
+            key("Tab", "Tab", 258, 1.5f), key("Q", "Q", 81), key("W", "W", 87), key("E", "E", 69),
+            key("R", "R", 82), key("T", "T", 84), key("Y", "Y", 89), key("U", "U", 85),
+            key("I", "I", 73), key("O", "O", 79), key("P", "P", 80), key("[", "Bracket", 91),
+            key("]", "Bracket", 93), key("\\", "Backslash", 92, 1.5f),
+        ),
+        // Caps row: 1.75 + 11 + 2.25 = 15 units.
+        listOf(
+            key("Caps", "Caps Lock", 280, 1.75f), key("A", "A", 65), key("S", "S", 83), key("D", "D", 68),
+            key("F", "F", 70), key("G", "G", 71), key("H", "H", 72), key("J", "J", 74),
+            key("K", "K", 75), key("L", "L", 76), key(";", "Semicolon", 59), key("'", "Apostrophe", 39),
+            key("Enter", "Enter", 257, 2.25f),
+        ),
+        // Shift row: 2.25 + 10 + 2.75 = 15 units.
+        listOf(
+            key("Shift", "Left Shift (Sneak)", 340, 2.25f), key("Z", "Z", 90), key("X", "X", 88),
+            key("C", "C", 67), key("V", "V", 86), key("B", "B", 66), key("N", "N", 78),
+            key("M", "M", 77), key(",", "Comma", 44), key(".", "Period", 46), key("/", "Slash", 47),
+            key("Shift", "Right Shift", 344, 2.75f),
+        ),
+        // Bottom row: Ctrl / Alt / wide Space / Alt / Ctrl. (No Windows key.)
+        listOf(
+            key("Ctrl", "Left Ctrl (Sprint)", 341, 1.5f), key("Alt", "Left Alt", 342, 1.5f),
+            key("Space", "Space (Jump)", 32, 6f),
+            key("Alt", "Right Alt", 346, 1.5f), key("Ctrl", "Right Ctrl", 345, 1.5f),
+        ),
+        listOf(
+            key("←", "Left", 263), key("↑", "Up", 265), key("↓", "Down", 264), key("→", "Right", 262),
+            key("Ins", "Insert", 260), key("Del", "Delete", 261), key("Home", "Home", 268),
+            key("End", "End", 269), key("PgUp", "Page Up", 266), key("PgDn", "Page Down", 267),
+        ),
     )
 
-    val buttonBindingOptions: List<ControlKeyOption> = listOf(
-        ControlKeyOption("LMB", "Primary Attack (Left Mouse)", ControlBindingType.MOUSE_LEFT, 0),
-        ControlKeyOption("RMB", "Use / Place (Right Mouse)", ControlBindingType.MOUSE_RIGHT, 1),
-        ControlKeyOption("MMB", "Pick Block (Middle Mouse)", ControlBindingType.MOUSE_MIDDLE, 2),
-    ) + keyboardOptions
+    val keyboardOptions: List<ControlKeyOption> = keyboardLayout.flatten()
+
+    private val keyLabels: Map<Int, String> =
+        keyboardLayout.flatten().associate { it.glfwKeyCode to it.shortLabel }
+
+    /** Mouse actions: the three buttons and the two wheel directions. */
+    val mouseOptions: List<ControlKeyOption> = listOf(
+        ControlKeyOption("LMB", "Left Click", ControlBindingType.MOUSE_LEFT, 0),
+        ControlKeyOption("RMB", "Right Click", ControlBindingType.MOUSE_RIGHT, 1),
+        ControlKeyOption("MMB", "Middle Click", ControlBindingType.MOUSE_MIDDLE, 2),
+        ControlKeyOption("Wheel↑", "Scroll Up", ControlBindingType.MOUSE_SCROLL_UP, 0),
+        ControlKeyOption("Wheel↓", "Scroll Down", ControlBindingType.MOUSE_SCROLL_DOWN, 0),
+    )
+
+    val buttonBindingOptions: List<ControlKeyOption> = mouseOptions + keyboardOptions
 
     val dpadCenterOptions: List<ControlKeyOption> =
         listOf(ControlKeyOption("None", "None", ControlBindingType.KEY, 0)) + keyboardOptions
 
     fun shortLabelForKeyCode(glfwKeyCode: Int): String {
         if (glfwKeyCode == 0) return "None"
-        return keyboardOptions.firstOrNull { it.glfwKeyCode == glfwKeyCode }?.shortLabel ?: "#$glfwKeyCode"
+        return keyLabels[glfwKeyCode] ?: "#$glfwKeyCode"
     }
 
     fun labelForBinding(type: ControlBindingType, glfwKeyCode: Int): String = when (type) {
         ControlBindingType.MOUSE_LEFT -> "LMB"
         ControlBindingType.MOUSE_RIGHT -> "RMB"
         ControlBindingType.MOUSE_MIDDLE -> "MMB"
+        ControlBindingType.MOUSE_SCROLL_UP -> "Wheel↑"
+        ControlBindingType.MOUSE_SCROLL_DOWN -> "Wheel↓"
         ControlBindingType.KEY -> shortLabelForKeyCode(glfwKeyCode)
     }
 }
@@ -150,6 +215,14 @@ object ControlEditorCodec {
         val root = JSONObject().put("version", VERSION)
         val buttonsArr = JSONArray()
         document.buttons.forEach { btn ->
+            val bindingsArr = JSONArray()
+            // Persist the raw slot list (including unbound placeholders) so each slot keeps the
+            // column the player configured it in.
+            btn.bindings.ifEmpty { btn.effectiveBindings }.forEach { b ->
+                bindingsArr.put(JSONObject().put("type", b.type.name).put("keyCode", b.glfwKeyCode))
+            }
+            val first = btn.effectiveBindings.firstOrNull()
+                ?: ControlBinding(ControlBindingType.KEY, 0)
             buttonsArr.put(
                 JSONObject()
                     .put("id", btn.id)
@@ -160,8 +233,10 @@ object ControlEditorCodec {
                     .put("heightDp", btn.heightDp.toDouble())
                     .put("cornerRadiusPercent", btn.cornerRadiusPercent.toDouble())
                     .put("opacity", btn.opacity.toDouble())
-                    .put("bindingType", btn.bindingType.name)
-                    .put("keyCode", btn.glfwKeyCode)
+                    // The first binding stays in the legacy fields so older readers still work.
+                    .put("bindingType", first.type.name)
+                    .put("keyCode", first.glfwKeyCode)
+                    .put("bindings", bindingsArr)
                     .put("toggle", btn.isToggle),
             )
         }
@@ -209,8 +284,23 @@ object ControlEditorCodec {
                 val id = obj.optString("id").trim().ifEmpty { "btn_$i" }
                 val label = obj.optString("label").trim().ifEmpty { "Btn" }
                 val bindingName = obj.optString("bindingType")
-                val bindingType = ControlBindingType.entries.firstOrNull { it.name == bindingName }
+                val legacyType = ControlBindingType.entries.firstOrNull { it.name == bindingName }
                     ?: ControlBindingType.KEY
+                val legacyKey = obj.optInt("keyCode", 32)
+                val parsedBindings = obj.optJSONArray("bindings")?.let { arr ->
+                    buildList {
+                        for (j in 0 until arr.length()) {
+                            val b = arr.optJSONObject(j) ?: continue
+                            val type = ControlBindingType.entries
+                                .firstOrNull { it.name == b.optString("type") }
+                                ?: ControlBindingType.KEY
+                            add(ControlBinding(type, b.optInt("keyCode", 32)))
+                        }
+                    }
+                }.orEmpty()
+                val firstReal = parsedBindings.firstOrNull { !it.isUnbound }
+                val bindingType = firstReal?.type ?: legacyType
+                val glfwKeyCode = firstReal?.glfwKeyCode ?: legacyKey
                 val widthDp = obj.optDouble("widthDp", 56.0).toFloat().coerceAtLeast(8f)
                 val heightDp = obj.optDouble("heightDp", 56.0).toFloat().coerceAtLeast(8f)
                 add(
@@ -228,8 +318,9 @@ object ControlEditorCodec {
                         ),
                         opacity = obj.optDouble("opacity", 0.72).toFloat().coerceIn(0f, 1f),
                         bindingType = bindingType,
-                        glfwKeyCode = obj.optInt("keyCode", 32),
+                        glfwKeyCode = glfwKeyCode,
                         isToggle = obj.optBoolean("toggle", false),
+                        bindings = parsedBindings,
                     ),
                 )
             }

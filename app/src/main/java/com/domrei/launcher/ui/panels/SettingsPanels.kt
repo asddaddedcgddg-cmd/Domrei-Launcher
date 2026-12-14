@@ -510,15 +510,6 @@ private fun ControlsSettingsContent(
         }
     }
 
-    DomreiSwitchRow(
-        title = stringResource(R.string.settings_controls_dynamic_gestures),
-        subtitle = stringResource(R.string.settings_controls_dynamic_gestures_desc),
-        checked = controlsState.dynamicGestures,
-        onCheckedChange = controlsState.onDynamicGesturesChange,
-        framed = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-
     DomreiCard(modifier = Modifier.fillMaxWidth()) {
         DomreiDropdownCard(
             selectedValue = selectedLayout?.name ?: stringResource(R.string.settings_controls_none),
@@ -780,6 +771,15 @@ private fun ControlsSettingsContent(
         }
         }
     }
+
+    DomreiSwitchRow(
+        title = stringResource(R.string.settings_controls_dynamic_gestures),
+        subtitle = stringResource(R.string.settings_controls_dynamic_gestures_desc),
+        checked = controlsState.dynamicGestures,
+        onCheckedChange = controlsState.onDynamicGesturesChange,
+        framed = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -961,7 +961,7 @@ internal fun DisplayAndRendererSettingsContent(
     val colors = LauncherTheme.colors
 
     DomreiCard(modifier = Modifier.fillMaxWidth()) {
-        // Resolution Scaler
+        // Resolution Scale
         DomreiLabeledSlider(
             title = stringResource(R.string.settings_res_scale_title),
             subtitle = stringResource(R.string.settings_res_scale_description),
@@ -969,18 +969,6 @@ internal fun DisplayAndRendererSettingsContent(
             value = resolutionScale.toFloat(),
             onValueChange = { onResolutionScaleChange(it.roundToInt().coerceIn(minResolutionScale, 200)) },
             valueRange = minResolutionScale.toFloat()..200f,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        DomreiDivider()
-
-        // Ignore Notch
-        DomreiSwitchRow(
-            title = stringResource(R.string.settings_ignore_notch_title),
-            subtitle = stringResource(R.string.settings_ignore_notch_description),
-            checked = ignoreNotch,
-            onCheckedChange = onIgnoreNotchChange,
-            framed = false,
             modifier = Modifier.fillMaxWidth(),
         )
 

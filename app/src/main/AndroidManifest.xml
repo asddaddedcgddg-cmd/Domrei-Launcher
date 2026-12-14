@@ -4,6 +4,19 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- The app targets SDK 28, so on Android 10/11 these grant legacy external-storage access.
+         Some ROMs treat the app's own Android/data folder as shared storage rather than an app
+         private one; without the write permission every open there fails with EACCES. Requested at
+         runtime before the user-data root is resolved. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <!-- On Android 11+ ROMs that deny the app its own Android/data folder, "All files access" is
+         what file-manager-style launchers (e.g. FCL) use to make it reachable again. The launcher
+         asks for it once at startup; data stays in Android/data. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
     <!-- Discover installed ZalithLauncher2 / FCL renderer plugin APKs without special permissions -->
     <queries>
         <intent>
@@ -73,6 +86,7 @@
                 android:name="android.app.lib_name"
                 android:value="main" />
         </activity>
+
     </application>
 
 </manifest>

@@ -629,6 +629,9 @@ pub fn assets_only(options: &Options, log: Log, progress: Progress) -> Result<Pa
     } else {
         None
     };
+    // The Android client only runs the Java-free passes: libraries are never executed there,
+    // so neither import nor verification needs them.
+    let want_libraries = !cfg!(target_os = "android");
     let (found, _client_libraries) = match reused {
         Some(checked) => checked,
         None => {
@@ -640,10 +643,15 @@ pub fn assets_only(options: &Options, log: Log, progress: Progress) -> Result<Pa
                     &options.inputs,
                     options.server_jar.as_deref(),
                     log,
+                    want_libraries,
                 )?;
             }
-            let found = artifacts::verify(&lock)?;
-            let libraries = artifacts::client_libraries(&lock, &found.manifest)?;
+            let found = artifacts::verify(&lock, want_libraries)?;
+            let libraries = if want_libraries {
+                artifacts::client_libraries(&lock, &found.manifest)?
+            } else {
+                Vec::new()
+            };
             (found, libraries)
         }
     };
@@ -713,9 +721,10 @@ fn prepare_impl(
                     &options.inputs,
                     options.server_jar.as_deref(),
                     log,
+                    true,
                 )?;
             }
-            let found = artifacts::verify(&lock)?;
+            let found = artifacts::verify(&lock, true)?;
             let libraries = artifacts::client_libraries(&lock, &found.manifest)?;
             (found, libraries)
         }

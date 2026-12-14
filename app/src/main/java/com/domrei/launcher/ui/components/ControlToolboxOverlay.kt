@@ -113,26 +113,12 @@ internal object ControlToolboxDockMath {
         val clampedX = dragCenterPx.x.coerceIn(0f, safeW)
         val clampedY = dragCenterPx.y.coerceIn(0f, safeH)
 
-        val distLeft = clampedX
-        val distRight = safeW - clampedX
-        val distTop = clampedY
-        val distBottom = safeH - clampedY
+        // The toolbox only docks to the left or right edge; it never moves to the top/bottom.
+        val edge = if (clampedX <= safeW - clampedX) ToolboxEdge.LEFT else ToolboxEdge.RIGHT
 
-        val edge = listOf(
-            ToolboxEdge.LEFT to distLeft,
-            ToolboxEdge.RIGHT to distRight,
-            ToolboxEdge.TOP to distTop,
-            ToolboxEdge.BOTTOM to distBottom,
-        ).minBy { it.second }.first
-
-        val rawFraction = if (edge.isVerticalEdge) {
-            clampedY / safeH
-        } else {
-            clampedX / safeW
-        }
         return ToolboxAnchor(
             edge = edge,
-            edgeFraction = clampFraction(rawFraction),
+            edgeFraction = clampFraction(clampedY / safeH),
         )
     }
 
@@ -225,7 +211,7 @@ private val ToolboxMorphOpenEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 /**
  * Floating frosted-glass 4-edge dockable control editor toolbox matching the launcher's glass surface:
  * - Resizes smoothly between the slim docked edge tab and the expanded tool buttons (`Save`, `Exit`, `Layout`, `Settings`, `Add Button`, `Add D-Pad`).
- * - Tap to open; swipe outward or tap outside to close.
+ * - Swipe inward from the edge to open (a tap does nothing); swipe outward or tap outside to close.
  * - Long-press (hold) and drag the collapsed tab to move and dock onto `TOP`, `BOTTOM`, `LEFT`, or `RIGHT`.
  */
 @Composable
@@ -395,6 +381,19 @@ fun ControlToolboxOverlay(
             screenWidthPx = screenWidthPx,
             screenHeightPx = screenHeightPx,
         )
+        // The touch target is the visible handle pill only (a little padded), not the whole
+        // 46×88dp exclusion strip, so buttons placed near the edge stay tappable.
+        val handleTouchWidthDp = if (anchor.edge.isVerticalEdge) 16.dp else 72.dp
+        val handleTouchHeightDp = if (anchor.edge.isVerticalEdge) 72.dp else 16.dp
+        val handleTouchSizePx = with(density) {
+            IntSize(handleTouchWidthDp.roundToPx(), handleTouchHeightDp.roundToPx())
+        }
+        val handleTouchTopLeft = ControlToolboxDockMath.computeHandleTopLeftPx(
+            anchor = anchor,
+            handleSizePx = handleTouchSizePx,
+            screenWidthPx = screenWidthPx,
+            screenHeightPx = screenHeightPx,
+        )
         val expandedTopLeft = ControlToolboxDockMath.computePanelTopLeftPx(
             anchor = liveAnchor,
             panelSizePx = expandedSizePx,
@@ -448,8 +447,8 @@ fun ControlToolboxOverlay(
             innerCorner = innerCornerDp,
         )
 
-        // Stationary-during-drag collapsed handle gesture + gesture-exclusion zone anchored to committed `anchor`.
-        // Only updates `anchor` after release so coordinates never shift mid-drag and rest of screen remains unblocked.
+        // System-gesture exclusion only (no touch handling), so this wider edge strip never
+        // intercepts taps meant for a control button underneath it.
         Box(
             modifier = Modifier
                 .offset {
@@ -459,7 +458,20 @@ fun ControlToolboxOverlay(
                     )
                 }
                 .size(width = anchorHitWidthDp, height = anchorHitHeightDp)
-                .systemGestureExclusion()
+                .systemGestureExclusion(),
+        )
+
+        // Collapsed handle: only the visible pill grabs gestures (inward swipe to open, hold-drag
+        // to move), leaving the rest of the edge free for the editor canvas.
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        x = handleTouchTopLeft.x.roundToInt(),
+                        y = handleTouchTopLeft.y.roundToInt(),
+                    )
+                }
+                .size(width = handleTouchWidthDp, height = handleTouchHeightDp)
                 .pointerInput(anchor, screenWidthPx, screenHeightPx) {
                     awaitEachGesture {
                         if (currentExpandedState.value) {
@@ -485,15 +497,23 @@ fun ControlToolboxOverlay(
                         }
 
                         if (releasedEarly) {
-                            if (maxDistancePx <= slop * 1.5f) {
-                                isExpanded = true
+                            // Open only on an inward swipe from the edge, never on a tap (as the
+                            // game's own edge sidebar behaves).
+                            val dx = lastLocalPos.x - down.position.x
+                            val dy = lastLocalPos.y - down.position.y
+                            val inward = when (anchor.edge) {
+                                ToolboxEdge.LEFT -> dx > slop
+                                ToolboxEdge.RIGHT -> dx < -slop
+                                ToolboxEdge.TOP -> dy > slop
+                                ToolboxEdge.BOTTOM -> dy < -slop
                             }
+                            if (inward) isExpanded = true
                         } else if (waitResult == null) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             isHoldDragging = true
                             try {
                                 val initialSnapped = ControlToolboxDockMath.computeNearestDockAnchor(
-                                    dragCenterPx = anchorHitTopLeft + lastLocalPos,
+                                    dragCenterPx = handleTouchTopLeft + lastLocalPos,
                                     screenWidthPx = screenWidthPx,
                                     screenHeightPx = screenHeightPx,
                                 )
@@ -506,7 +526,7 @@ fun ControlToolboxOverlay(
                                     if (!change.pressed) break
                                     change.consume()
                                     val snapped = ControlToolboxDockMath.computeNearestDockAnchor(
-                                        dragCenterPx = anchorHitTopLeft + change.position,
+                                        dragCenterPx = handleTouchTopLeft + change.position,
                                         screenWidthPx = screenWidthPx,
                                         screenHeightPx = screenHeightPx,
                                     )

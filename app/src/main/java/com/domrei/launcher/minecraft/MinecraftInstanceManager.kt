@@ -2,6 +2,8 @@ package com.domrei.launcher.minecraft
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import com.domrei.launcher.HorizonLauncher
+import com.domrei.launcher.HorizonLog
 import com.domrei.launcher.InstanceLoaderType
 import com.domrei.launcher.LauncherInstance
 import kotlinx.coroutines.CancellationException
@@ -174,11 +176,49 @@ class MinecraftInstanceManager(
         if (!gamedir.exists()) gamedir.mkdirs()
 
         val json = instanceToJson(instance)
-        writeTextAtomic(File(instDir, "instance.json"), json.toString(2))
+        // A storage failure must not crash the launcher: this runs in the UI coroutine, so an
+        // uncaught IOException here would take the whole process down. Log and carry on instead.
+        runCatching {
+            writeTextAtomic(File(instDir, "instance.json"), json.toString(2))
+            val current = loadInstances().filterNot { it.id == instance.id }
+            writeInstancesIndex(listOf(instance) + current)
+        }.onFailure {
+            HorizonLog.note("could not save instance ${instance.id}: ${it.message}")
+        }
+    }
 
-        val current = loadInstances().filterNot { it.id == instance.id }
-        val updated = listOf(instance) + current
-        writeInstancesIndex(updated)
+    /**
+     * Adds play time to the instance and/or bumps its last-played time without reordering the
+     * list (the plain [saveInstance] moves an instance to the front).
+     */
+    fun updatePlayStats(
+        instanceId: String,
+        additionalSeconds: Long = 0L,
+        lastPlayedAtMillis: Long? = null,
+    ) {
+        if (instanceId.isBlank()) return
+        if (additionalSeconds <= 0L && lastPlayedAtMillis == null) return
+        val all = loadInstances()
+        val index = all.indexOfFirst { it.id == instanceId }
+        if (index < 0) return
+        val current = all[index]
+        val updated = current.copy(
+            playTimeSeconds = (current.playTimeSeconds + additionalSeconds.coerceAtLeast(0L))
+                .coerceAtLeast(0L),
+            lastPlayedAtMillis = lastPlayedAtMillis
+                ?.coerceAtLeast(current.lastPlayedAtMillis)
+                ?: current.lastPlayedAtMillis,
+        )
+        if (updated == current) return
+        runCatching {
+            writeTextAtomic(
+                File(File(instancesDir, instanceId), "instance.json"),
+                instanceToJson(updated).toString(2),
+            )
+            writeInstancesIndex(all.toMutableList().also { it[index] = updated })
+        }.onFailure {
+            HorizonLog.note("could not save play stats for $instanceId: ${it.message}")
+        }
     }
 
     fun removeInstance(instanceId: String) {
@@ -210,11 +250,17 @@ class MinecraftInstanceManager(
         val arr = JSONArray()
         instances.forEach { arr.put(instanceToJson(it)) }
         val indexFile = instancesIndexFile
-        writeTextAtomic(indexFile, arr.toString(2))
-        synchronized(instanceCacheLock) {
-            cachedInstances = instances.toList()
-            cachedIndexLength = indexFile.length()
-            cachedIndexModified = indexFile.lastModified()
+        // Also called from UI effects (reordering) and from loadInstances; a denied write must not
+        // crash the caller, so log it and leave the on-disk index as it was.
+        runCatching {
+            writeTextAtomic(indexFile, arr.toString(2))
+            synchronized(instanceCacheLock) {
+                cachedInstances = instances.toList()
+                cachedIndexLength = indexFile.length()
+                cachedIndexModified = indexFile.lastModified()
+            }
+        }.onFailure {
+            HorizonLog.note("could not write the instance index: ${it.message}")
         }
     }
 
@@ -229,6 +275,8 @@ class MinecraftInstanceManager(
             put("loaderVersion", JSONObject.NULL)
         }
         put("createdAt", instance.createdAt)
+        put("lastPlayedAtMillis", instance.lastPlayedAtMillis)
+        put("playTimeSeconds", instance.playTimeSeconds)
         put("versionJsonPath", instance.versionJsonPath)
         put("clientJarPath", instance.clientJarPath)
         put("assetIndexId", instance.assetIndexId)
@@ -258,6 +306,8 @@ class MinecraftInstanceManager(
             loaderType = loaderType,
             loaderVersion = loaderVersion,
             createdAt = json.optLong("createdAt", System.currentTimeMillis()),
+            lastPlayedAtMillis = json.optLong("lastPlayedAtMillis", 0L),
+            playTimeSeconds = json.optLong("playTimeSeconds", 0L).coerceAtLeast(0L),
             versionJsonPath = json.optString("versionJsonPath", ""),
             clientJarPath = json.optString("clientJarPath", ""),
             assetIndexId = json.optString("assetIndexId", ""),
@@ -1243,50 +1293,25 @@ class MinecraftInstanceManager(
         }
 
         /**
-         * Where instances, worlds and crash reports live: `Android/data/<pkg>/files/instances`,
-         * directly under the app's external files directory. There is no extra `minecraft` wrapper:
-         * the pinned Minecraft files Horizon imports live in the app's private storage instead.
+         * Where instances, worlds and crash reports live: `<user data>/instances`, directly under
+         * `Android/data/<pkg>/files`. There is no extra `minecraft` wrapper: the pinned Minecraft
+         * files live in the app's private data. If the app was reinstalled under a new package name,
+         * an existing instance list under the old package is adopted instead of starting empty.
          */
         fun resolveDefaultRootDir(context: Context): File {
-            val externalDir = context.getExternalFilesDir(null)
-            val targetDir = externalDir ?: context.filesDir
-
-            // Earlier builds wrapped instances in `<external files>/minecraft/instances`. Move that
-            // folder up to `<external files>/instances` once and drop the wrapper: `versions/`,
-            // `libraries/` and `assets/` it also held belonged to the removed Java path, while the
-            // game files Horizon imports now live in `data/data`.
-            if (externalDir != null) {
-                val previousRoot = File(externalDir, "minecraft")
-                val previousInstances = File(previousRoot, "instances")
-                if (previousInstances.isDirectory) {
-                    val instances = File(targetDir, "instances")
+            val targetDir = HorizonLauncher.userDataDir(context)
+            val targetInstances = File(targetDir, "instances")
+            if (!File(targetInstances, "instances.json").isFile) {
+                for (dataDir in HorizonLauncher.legacyPackageDataDirs(context)) {
+                    val source = File(dataDir, "instances")
+                    if (!File(source, "instances.json").isFile) continue
                     runCatching {
-                        instances.mkdirs()
-                        previousInstances.listFiles()?.forEach { entry ->
-                            val destination = File(instances, entry.name)
-                            if (!destination.exists()) {
-                                if (!entry.renameTo(destination)) {
-                                    entry.copyRecursively(destination, overwrite = false)
-                                    entry.deleteRecursively()
-                                }
-                            }
-                        }
-                        // Only drop the wrapper once no instance is left in it, so a conflicting
-                        // entry never discards data (a repeated move then still works).
-                        if (previousInstances.listFiles().isNullOrEmpty()) {
-                            previousRoot.deleteRecursively()
-                        }
+                        targetInstances.mkdirs()
+                        source.copyRecursively(targetInstances, overwrite = false)
+                    }.onFailure {
+                        HorizonLog.note("could not import instances from ${source.path}: ${it.message}")
                     }
-                }
-            }
-
-            // Even older builds kept instances in the app's internal storage. Copy just that
-            // subfolder: `<internal files>/minecraft` now holds Horizon's game files and must stay.
-            val legacyInstances = File(context.filesDir, "minecraft/instances")
-            if (legacyInstances.isDirectory) {
-                val instances = File(targetDir, "instances")
-                if (!instances.exists() && !legacyInstances.listFiles().isNullOrEmpty()) {
-                    runCatching { legacyInstances.copyRecursively(instances, overwrite = false) }
+                    if (File(targetInstances, "instances.json").isFile) break
                 }
             }
             return targetDir

@@ -335,6 +335,7 @@ internal fun InstancesPanelContent(
 ) {
     val colors = LauncherTheme.colors
     val uiShapes = DomreiUiTheme.shapes
+    val appContext = LocalContext.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -424,6 +425,8 @@ internal fun InstancesPanelContent(
                     } else {
                         stringResource(R.string.instance_subtitle_vanilla, instance.mcVersion)
                     }
+                    val playStats = instancePlayStatsLabel(appContext, instance)
+                    val subtitleWithStats = if (playStats != null) "$subtitle · $playStats" else subtitle
                     val itemShape = uiShapes.container
                     val itemBgState = animateColorAsState(
                         targetValue = when {
@@ -519,7 +522,7 @@ internal fun InstancesPanelContent(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = subtitle,
+                                        text = subtitleWithStats,
                                         color = colors.white.copy(alpha = 0.60f),
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 11.sp,

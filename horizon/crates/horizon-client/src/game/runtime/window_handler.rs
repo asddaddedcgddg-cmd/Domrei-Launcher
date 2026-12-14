@@ -605,9 +605,43 @@ static HUD_FINGERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUs
 #[cfg(target_os = "android")]
 const TOUCH_HOLD: Duration = Duration::from_millis(350);
 
+/// How long a tap waits to see whether a second tap makes it a double tap (swap the off-hand).
+#[cfg(target_os = "android")]
+const TOUCH_DOUBLE_TAP: Duration = Duration::from_millis(220);
+
+/// GLFW key codes the gestures send: F swaps the off-hand, Q drops the held item.
+#[cfg(target_os = "android")]
+const GLFW_F: u16 = 70;
+#[cfg(target_os = "android")]
+const GLFW_Q: u16 = 81;
+
+/// A finger held on a hotbar slot: after the hold it drops that slot's item (`key.drop`), the same
+/// as the slot's key held with Q. The bool is whether the drop has fired yet.
+#[cfg(target_os = "android")]
+static HOTBAR_HOLD: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+
+/// The last hotbar slot tapped and when: a second tap on the same slot within
+/// [`TOUCH_DOUBLE_TAP`] swaps the off-hand instead of selecting it again.
+#[cfg(target_os = "android")]
+static HOTBAR_LAST_TAP: std::sync::Mutex<Option<(usize, Instant)>> = std::sync::Mutex::new(None);
+
 #[cfg(target_os = "android")]
 fn lock_touch_gesture() -> std::sync::MutexGuard<'static, Option<TouchGesture>> {
     TOUCH_GESTURE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(target_os = "android")]
+fn lock_hotbar_hold() -> std::sync::MutexGuard<'static, Option<(Instant, bool)>> {
+    HOTBAR_HOLD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(target_os = "android")]
+fn lock_hotbar_last_tap() -> std::sync::MutexGuard<'static, Option<(usize, Instant)>> {
+    HOTBAR_LAST_TAP
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -618,10 +652,17 @@ fn hud_finger_down() -> bool {
     HUD_FINGERS.load(std::sync::atomic::Ordering::Relaxed) > 0
 }
 
+/// A second finger is down besides the one making the gesture. The finger making the gesture is
+/// counted too, so "another" is strictly more than one; counting it as another would turn every
+/// hold into a drag on the next frame and stop taps from ever firing.
+#[cfg(target_os = "android")]
+fn hud_other_finger_down() -> bool {
+    HUD_FINGERS.load(std::sync::atomic::Ordering::Relaxed) > 1
+}
+
 #[cfg(target_os = "android")]
 fn hud_fingers_changed() {
-    let fingers = HUD_FINGERS.load(std::sync::atomic::Ordering::Relaxed);
-    if fingers > 0 && let Some(gesture) = lock_touch_gesture().as_mut() {
+    if hud_other_finger_down() && let Some(gesture) = lock_touch_gesture().as_mut() {
         gesture.dragged = true;
     }
 }
@@ -680,6 +721,15 @@ impl Game<'_> {
                     if gesture_on {
                         self.touch_pointer(event_loop, id, x, y, down);
                     } else {
+                        // The hotbar is a HUD control, not a gesture: a tap on it selects its slot
+                        // even with Gesture off. Menus keep the pointer for their own clicks.
+                        if down
+                            && !gui
+                            && let Some(slot) = self.hotbar_slot_at(x, y)
+                        {
+                            self.android_key(event_loop, 49 + slot as u16, true);
+                            self.android_key(event_loop, 49 + slot as u16, false);
+                        }
                         ApplicationHandler::window_event(self, event_loop, id, WindowEvent::CursorMoved {
                             device_id: device,
                             position: winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)),
@@ -753,8 +803,23 @@ impl Game<'_> {
             let mut state = lock_touch_gesture();
             if let Some(slot) = self.hotbar_slot_at(x, y) {
                 drop(state);
+                // A second tap on the same slot swaps the off-hand; the first selects it.
+                let double_tap = matches!(
+                    *lock_hotbar_last_tap(),
+                    Some((last_slot, at)) if last_slot == slot && at.elapsed() <= TOUCH_DOUBLE_TAP
+                );
+                if double_tap {
+                    *lock_hotbar_last_tap() = None;
+                    *lock_hotbar_hold() = None;
+                    self.android_key(event_loop, GLFW_F, true);
+                    self.android_key(event_loop, GLFW_F, false);
+                    return;
+                }
                 self.android_key(event_loop, 49 + slot as u16, true);
                 self.android_key(event_loop, 49 + slot as u16, false);
+                // Holding the slot drops its item; the drop fires in advance_touch_hold.
+                *lock_hotbar_hold() = Some((Instant::now(), false));
+                *lock_hotbar_last_tap() = Some((slot, Instant::now()));
                 return;
             }
             *state = Some(TouchGesture {
@@ -774,6 +839,8 @@ impl Game<'_> {
             .ok();
         let gesture = lock_touch_gesture().take();
         let Some(gesture) = gesture else {
+            // The finger was on the hotbar: its hold is over.
+            *lock_hotbar_hold() = None;
             return;
         };
         if gesture.engaged {
@@ -781,30 +848,48 @@ impl Game<'_> {
                 self.android_mouse(event_loop, id, button, false);
             }
         } else if !gesture.dragged {
-            if self.touch_tap() {
-                return;
+            // Bedrock-style tap: attack only a mob under the crosshair; otherwise use or place the
+            // held item; if the item has no use there, do nothing at all. The click goes through
+            // the same queue a real mouse press fills, so the tick's normal use/attack path runs
+            // it and no client-only block is left behind.
+            if self.crosshair_living().is_some_and(|alive| alive) {
+                self.mouse_mapping_click(MouseButton::Left);
+            } else if self.using.is_none() && self.touch_tap_uses() {
+                self.mouse_mapping_click(MouseButton::Right);
             }
-            let button = self.touch_tap_button();
-            self.android_mouse(event_loop, id, button, true);
-            self.android_mouse(event_loop, id, button, false);
         }
     }
 
-    /// A tap with a block face aimed at, acted on at once: `Minecraft.onMouseButton` starts a use
-    /// without waiting for a tick, unlike a held button, so a use that places or changes nothing
-    /// can be followed by an attack in the same tap. A right-click the game takes is the tap;
-    /// otherwise an attack is.
-    fn touch_tap(&mut self) -> bool {
-        if self.crosshair_living().is_some_and(|alive| alive) || self.pick().is_none() {
-            return false;
-        }
-        let swings = self.swings_started;
-        self.use_with_hand().is_ok() && self.swings_started != swings
+    /// Whether a tap should use or place: a block is aimed at (so levers, buttons, doors, chests,
+/// trapdoors and the like are used), an entity other than a mob is targeted (an item frame, a
+/// boat, a minecart, a painting), or the held item acts along the crosshair (a bucket, a
+/// projectile, a spawn egg, …). A pure weapon aimed at nothing uses nothing, so the Bedrock-style
+/// tap does nothing there.
+    fn touch_tap_uses(&self) -> bool {
+        self.pick().is_some()
+            || self.entity_targeted()
+            || self.touch_use_item().is_some_and(|id| self.touch_item_acts(id))
     }
 
     /// A still finger that has stayed [`TOUCH_HOLD`] becomes a break/use, pressed and held until
     /// the finger lifts.
     fn advance_touch_hold(&mut self, event_loop: &ActiveEventLoop, id: winit::window::WindowId) {
+        // A finger held on a hotbar slot drops its item once the hold passes.
+        let drop_now = {
+            let mut hold = lock_hotbar_hold();
+            match hold.as_mut() {
+                Some((started, dropped)) if !*dropped && started.elapsed() >= TOUCH_HOLD => {
+                    *dropped = true;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if drop_now {
+            self.android_key(event_loop, GLFW_Q, true);
+            self.android_key(event_loop, GLFW_Q, false);
+        }
+
         let mut press = None;
         {
             let mut state = lock_touch_gesture();
@@ -812,8 +897,9 @@ impl Game<'_> {
                 && !gesture.engaged
                 && !gesture.dragged
                 && gesture.started.elapsed() >= TOUCH_HOLD
-                && !hud_finger_down()
-            {                let button = self.touch_hold_button();
+                && !hud_other_finger_down()
+            {
+                let button = self.touch_hold_button();
                 gesture.engaged = true;
                 gesture.button = Some(button);
                 press = Some(button);
@@ -827,6 +913,8 @@ impl Game<'_> {
     /// Gestures were turned off (or a screen opened) mid-touch: let go of a held button.
     fn cancel_touch_gesture(&mut self, event_loop: &ActiveEventLoop, id: winit::window::WindowId) {
         HUD_FINGERS.store(0, std::sync::atomic::Ordering::Relaxed);
+        *lock_hotbar_last_tap() = None;
+        *lock_hotbar_hold() = None;
         let gesture = lock_touch_gesture().take();
         if let Some(gesture) = gesture
             && let Some(button) = gesture.button
@@ -870,31 +958,12 @@ impl Game<'_> {
             )
     }
 
-    /// The button a short tap uses: attack a living entity under the crosshair, else right-click
-    /// when a block face is aimed at (the game itself decides whether the held item places there,
-    /// and one that does not is redone as an attack), else use an item that acts on tap (buckets,
-    /// bone meal, boats, …), else swing at nothing.
-    ///
-    /// The off hand counts when the main hand holds nothing, as in `startUseItem`.
-    fn touch_tap_button(&self) -> MouseButton {
-        if self.crosshair_living().is_some_and(|alive| alive) {
-            return MouseButton::Left;
-        }
-        if self.pick().is_some() {
-            return MouseButton::Right;
-        }
-        if self.touch_use_item().is_some_and(|id| self.touch_item_acts(id)) {
-            MouseButton::Right
-        } else {
-            MouseButton::Left
-        }
-    }
-
-    /// The button a hold uses: attack when a living entity is under the crosshair, else use a
-    /// held item that works over time (food, bow, shield, …), else break the block.
+    /// The button a hold uses: interact with a living entity under the crosshair (feed, shear, mount,
+    /// trade — `Player.interactOn`), else use a held item that works over time (food, bow, shield,
+    /// …), else break the block. Tapping a mob still attacks; holding it interacts.
     fn touch_hold_button(&self) -> MouseButton {
         if self.crosshair_living().is_some_and(|alive| alive) {
-            return MouseButton::Left;
+            return MouseButton::Right;
         }
         if self
             .touch_use_item()

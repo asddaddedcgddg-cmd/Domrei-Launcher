@@ -112,7 +112,7 @@ internal object NativeExitReporter {
             if (!description.isNullOrBlank()) appendLine("Description: $description")
             val engineLog = File(context.filesDir, "horizon/logs/latest.log")
             val launcherLog =
-                File(context.getExternalFilesDir(null) ?: context.filesDir, "logs/latest.log")
+                File(HorizonLauncher.userDataDir(context), "logs/latest.log")
             appendLine("Engine log: ${engineLog.absolutePath}")
             appendLine("Launcher log: ${launcherLog.absolutePath}")
             appendLine()

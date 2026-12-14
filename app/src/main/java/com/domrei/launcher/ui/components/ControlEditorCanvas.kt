@@ -1,6 +1,7 @@
 package com.domrei.launcher.ui.components
 
 import android.os.Build
+import android.view.WindowManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -45,6 +48,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,16 +75,19 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.domrei.launcher.BackgroundConfig
 import com.domrei.launcher.BackgroundSource
+import com.domrei.launcher.ControlBinding
 import com.domrei.launcher.ControlBindingType
 import com.domrei.launcher.ControlButtonElement
 import com.domrei.launcher.ControlDPadElement
@@ -671,7 +680,9 @@ private fun PlacedButtonItem(
     )
     val shape = RoundedCornerShape(cornerDp.dp)
     val borderColor = if (isSelected) colors.accent else Color.White.copy(alpha = 0.45f)
-    val bindingText = ControlKeyCatalog.labelForBinding(element.bindingType, element.glfwKeyCode)
+    val bindingText = element.effectiveBindings.joinToString("+") {
+        ControlKeyCatalog.labelForBinding(it.type, it.glfwKeyCode)
+    }
     val showBindingHint = activeHeightDp >= 48f &&
         (!bindingText.equals(element.label, ignoreCase = true) || element.isToggle)
     val handleOutsetDp = if (isSelected) 26.dp else 0.dp
@@ -1529,6 +1540,10 @@ private fun ButtonPropertiesCard(
     var labelText by remember(initial.id) { mutableStateOf(initial.label) }
     var bindingType by remember(initial.id) { mutableStateOf(initial.bindingType) }
     var keyCode by remember(initial.id) { mutableIntStateOf(initial.glfwKeyCode) }
+    // Keep the raw slot list so a mapping stays in the column the player put it in.
+    var bindings by remember(initial.id) {
+        mutableStateOf(initial.bindings.ifEmpty { initial.effectiveBindings })
+    }
     var widthInput by remember(initial.id) { mutableStateOf(formatDpValue(initial.widthDp)) }
     var heightInput by remember(initial.id) { mutableStateOf(formatDpValue(initial.heightDp)) }
     var cornerPercent by remember(initial.id) { mutableFloatStateOf(initial.cornerRadiusPercent) }
@@ -1589,24 +1604,26 @@ private fun ButtonPropertiesCard(
                     fontWeight = FontWeight.Bold,
                 ),
             )
-            KeyBindingChipGrid(
-                options = ControlKeyCatalog.buttonBindingOptions,
-                isOptionSelected = { opt ->
-                    opt.bindingType == bindingType &&
-                        (bindingType != ControlBindingType.KEY || opt.glfwKeyCode == keyCode)
-                },
-                onSelectOption = { opt ->
+            KeyMappingGrid(
+                bindings = bindings,
+                onBindingsChange = { updated ->
                     val prevBindingLabel = ControlKeyCatalog.labelForBinding(bindingType, keyCode)
-                    bindingType = opt.bindingType
-                    keyCode = opt.glfwKeyCode
+                    bindings = updated
+                    updated.firstOrNull { !it.isUnbound }?.let {
+                        bindingType = it.type
+                        keyCode = it.glfwKeyCode
+                    }
                     if (labelText.isBlank() ||
                         labelText.equals(prevBindingLabel, ignoreCase = true) ||
                         labelText == "JUMP" ||
                         labelText.startsWith("KEY ")
                     ) {
-                        labelText = opt.shortLabel.uppercase()
+                        labelText = updated.filterNot { it.isUnbound }.joinToString("+") {
+                            ControlKeyCatalog.labelForBinding(it.type, it.glfwKeyCode)
+                        }.uppercase()
                     }
                 },
+                onFocusChange = onFocusChange,
             )
 
             DomreiDivider()
@@ -1703,6 +1720,7 @@ private fun ButtonPropertiesCard(
                                 cornerRadiusPercent = cornerPercent.coerceIn(0f, 100f),
                                 opacity = opacity.coerceIn(0f, 1f),
                                 isToggle = isToggle,
+                                bindings = bindings,
                             ),
                         )
                     }
@@ -2052,6 +2070,319 @@ private fun KeyBindingChipGrid(
                 fontSize = 11.sp,
                 onClick = { onSelectOption(opt) },
             )
+        }
+    }
+}
+
+/**
+ * The button's inputs as a 4-column, 2-row grid. Each column is a slot: the top box shows its
+ * source (Unused / Keyboard / Mouse) and opens a dialog to change it; the bottom box shows the
+ * current key or mouse button and opens the full panel for that source. A slot whose source is
+ * Unused hides its bottom box. A button sends every bound slot at once, so W and a left click fire
+ * together.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KeyMappingGrid(
+    bindings: List<ControlBinding>,
+    onBindingsChange: (List<ControlBinding>) -> Unit,
+    onFocusChange: (Boolean) -> Unit,
+) {
+    var slots by remember(bindings) {
+        mutableStateOf(
+            List(SLOT_COUNT) { index ->
+                bindings.getOrNull(index)?.takeUnless { it.isUnbound }
+            },
+        )
+    }
+    var sourceDialogSlot by remember { mutableStateOf(-1) }
+    var keyDialogSlot by remember { mutableStateOf(-1) }
+    var mouseDialogSlot by remember { mutableStateOf(-1) }
+
+    fun commit(updated: List<ControlBinding?>) {
+        // Always emit all four slots in order, using an unbound placeholder for empty slots, so
+        // configured slots keep their column instead of sliding left.
+        val next = List(SLOT_COUNT) { index -> updated.getOrNull(index) }
+        slots = next
+        onBindingsChange(
+            next.map { it ?: ControlBinding(ControlBindingType.KEY, 0) },
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Top row: each slot's source. Tapping opens the Unused / Keyboard / Mouse chooser.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (slot in 0 until SLOT_COUNT) {
+                val binding = slots[slot]
+                DomreiButton(
+                    text = when (binding?.type) {
+                        null -> "Unused"
+                        ControlBindingType.KEY -> "Keyboard"
+                        else -> "Mouse"
+                    },
+                    variant = if (binding != null) {
+                        DomreiButtonVariant.PRIMARY
+                    } else {
+                        DomreiButtonVariant.SECONDARY
+                    },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 5.dp),
+                    fontSize = 10.sp,
+                    modifier = Modifier.weight(1f),
+                    onClick = { sourceDialogSlot = slot },
+                )
+            }
+        }
+        // Bottom row: each slot's current input; a slot with no source hides this box.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (slot in 0 until SLOT_COUNT) {
+                val binding = slots[slot]
+                if (binding == null) {
+                    Box(Modifier.weight(1f))
+                } else {
+                    DomreiButton(
+                        text = ControlKeyCatalog.labelForBinding(binding.type, binding.glfwKeyCode),
+                        variant = DomreiButtonVariant.SECONDARY,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 5.dp),
+                        fontSize = 10.sp,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (binding.type == ControlBindingType.KEY) keyDialogSlot = slot
+                            else mouseDialogSlot = slot
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    // Picks the tapped slot's source.
+    KeyPickerDialog(visible = sourceDialogSlot >= 0, onDismiss = { sourceDialogSlot = -1 }) {
+        KeyPickerPanel(title = "Input", onClose = { sourceDialogSlot = -1 }, panelWidth = 320.dp) {
+            val slot = sourceDialogSlot
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DomreiButton(
+                    text = "Unused",
+                    variant = DomreiButtonVariant.SECONDARY,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val updated = slots.toMutableList()
+                        updated[slot] = null
+                        commit(updated)
+                        sourceDialogSlot = -1
+                    },
+                )
+                DomreiButton(
+                    text = "Keyboard",
+                    variant = DomreiButtonVariant.SECONDARY,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val current = slots.getOrNull(slot)
+                        val code = if (current?.type == ControlBindingType.KEY) current.glfwKeyCode else 32
+                        val updated = slots.toMutableList()
+                        updated[slot] = ControlBinding(ControlBindingType.KEY, code)
+                        commit(updated)
+                        sourceDialogSlot = -1
+                    },
+                )
+                DomreiButton(
+                    text = "Mouse",
+                    variant = DomreiButtonVariant.SECONDARY,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val current = slots.getOrNull(slot)
+                        val type = current?.takeIf { it.type != ControlBindingType.KEY }?.type
+                            ?: ControlBindingType.MOUSE_LEFT
+                        val updated = slots.toMutableList()
+                        updated[slot] = ControlBinding(type, mouseKeyCode(type))
+                        commit(updated)
+                        sourceDialogSlot = -1
+                    },
+                )
+            }
+        }
+    }
+
+    KeyPickerDialog(visible = keyDialogSlot >= 0, onDismiss = { keyDialogSlot = -1 }) {
+        KeyPickerPanel(title = "Keyboard", onClose = { keyDialogSlot = -1 }) {
+            val slot = keyDialogSlot
+            val current = slots.getOrNull(slot)?.glfwKeyCode
+            // The full keyboard, drawn one row per line like a real keyboard.
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                ControlKeyCatalog.keyboardLayout.forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        row.forEach { opt ->
+                            DomreiButton(
+                                text = opt.shortLabel,
+                                variant = if (current == opt.glfwKeyCode) {
+                                    DomreiButtonVariant.PRIMARY
+                                } else {
+                                    DomreiButtonVariant.SECONDARY
+                                },
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                                fontSize = 9.sp,
+                                modifier = Modifier.weight(opt.widthUnits),
+                                onClick = {
+                                    val updated = slots.toMutableList()
+                                    updated[slot] = ControlBinding(ControlBindingType.KEY, opt.glfwKeyCode)
+                                    commit(updated)
+                                    keyDialogSlot = -1
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    KeyPickerDialog(visible = mouseDialogSlot >= 0, onDismiss = { mouseDialogSlot = -1 }) {
+        KeyPickerPanel(title = "Mouse", onClose = { mouseDialogSlot = -1 }, panelWidth = 320.dp) {
+            val slot = mouseDialogSlot
+            val current = slots.getOrNull(slot)?.type
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ControlKeyCatalog.mouseOptions.forEach { opt ->
+                    DomreiButton(
+                        text = opt.displayName,
+                        variant = if (current == opt.bindingType) {
+                            DomreiButtonVariant.PRIMARY
+                        } else {
+                            DomreiButtonVariant.SECONDARY
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        fontSize = 12.sp,
+                        onClick = {
+                            val updated = slots.toMutableList()
+                            updated[slot] = ControlBinding(opt.bindingType, opt.glfwKeyCode)
+                            commit(updated)
+                            mouseDialogSlot = -1
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private const val SLOT_COUNT = 4
+
+private fun mouseKeyCode(type: ControlBindingType): Int = when (type) {
+    ControlBindingType.MOUSE_RIGHT -> 1
+    ControlBindingType.MOUSE_MIDDLE -> 2
+    else -> 0
+}
+
+/**
+ * A picker shown as its own window on top of the editor and the property dialog that opened it, so
+ * it layers above instead of drawing inside that dialog. Tapping the dim background dismisses it;
+ * tapping the panel does not.
+ */
+@Composable
+private fun KeyPickerDialog(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    if (!visible) return
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        // No black dim behind the picker. On Android 12+ we instead blur the editor/property card
+        // behind it so the picker reads as a floating sheet. Tapping outside still dismisses it.
+        val blurRadiusPx = with(LocalDensity.current) { 24.dp.roundToPx() }
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        LaunchedEffect(dialogWindow, blurRadiusPx) {
+            dialogWindow?.let { win ->
+                win.setDimAmount(0f)
+                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    val attrs = win.attributes
+                    attrs.blurBehindRadius = blurRadiusPx
+                    win.attributes = attrs
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyPickerPanel(
+    title: String,
+    onClose: () -> Unit,
+    panelWidth: Dp? = null,
+    content: @Composable () -> Unit,
+) {
+    val colors = LauncherTheme.colors
+    val shape = RoundedCornerShape(28.dp)
+    // The keyboard needs the full width to lay out like a real keyboard; the small
+    // source/mouse choosers hug a fixed width so they don't stretch across the screen.
+    val widthModifier = if (panelWidth != null) {
+        Modifier.width(panelWidth)
+    } else {
+        Modifier.fillMaxWidth(0.94f).widthIn(max = 640.dp)
+    }
+    Column(
+        modifier = widthModifier
+            .heightIn(max = 560.dp)
+            .clip(shape)
+            .background(colors.dialogSurface)
+            .border(1.dp, colors.borderModal, shape)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = title,
+            color = colors.textPrimary,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+            ),
+        )
+        DomreiDivider()
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            content()
         }
     }
 }

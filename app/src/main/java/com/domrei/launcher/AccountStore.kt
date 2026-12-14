@@ -8,11 +8,40 @@ import org.json.JSONObject
 
 /**
  * Persists the user's account list and the selected account in SharedPreferences as a small
- * JSON array, so added accounts survive app restarts.
+ * JSON array, so added accounts survive app restarts. Microsoft tokens are kept separately in
+ * [TokenVault] (Android Keystore) and never written to this plain JSON.
  */
 class AccountStore(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val tokens = TokenVault(context)
+
+    init {
+        // Earlier versions kept tokens in the account JSON. Move them into the vault once.
+        migrateTokensOutOfJson()
+    }
+
+    private fun migrateTokensOutOfJson() {
+        val raw = prefs.getString(KEY_ACCOUNTS, null) ?: return
+        runCatching {
+            val array = JSONArray(raw)
+            var changed = false
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString(FIELD_ID).trim()
+                if (id.isEmpty()) continue
+                val access = obj.optString(FIELD_ACCESS_TOKEN).takeIf { it.isNotEmpty() }
+                val refresh = obj.optString(FIELD_REFRESH_TOKEN).takeIf { it.isNotEmpty() }
+                if (access != null || refresh != null) {
+                    tokens.save(id, access ?: tokens.accessToken(id), refresh ?: tokens.refreshToken(id))
+                    obj.remove(FIELD_ACCESS_TOKEN)
+                    obj.remove(FIELD_REFRESH_TOKEN)
+                    changed = true
+                }
+            }
+            if (changed) prefs.edit().putString(KEY_ACCOUNTS, array.toString()).apply()
+        }
+    }
 
     fun loadAccounts(): List<LauncherAccount> {
         val raw = prefs.getString(KEY_ACCOUNTS, null) ?: return emptyList()
@@ -30,8 +59,8 @@ class AccountStore(context: Context) {
                             username = username,
                             typeRes = typeResFor(obj.optString(FIELD_TYPE)),
                             uuid = obj.optString(FIELD_UUID).takeIf { it.isNotEmpty() },
-                            accessToken = obj.optString(FIELD_ACCESS_TOKEN).takeIf { it.isNotEmpty() },
-                            msaRefreshToken = obj.optString(FIELD_REFRESH_TOKEN).takeIf { it.isNotEmpty() },
+                            accessToken = tokens.accessToken(id),
+                            msaRefreshToken = tokens.refreshToken(id),
                             skinVariant = skinModelFor(obj.optString(FIELD_SKIN_VARIANT)),
                         ),
                     )
@@ -43,17 +72,22 @@ class AccountStore(context: Context) {
     fun saveAccounts(accounts: List<LauncherAccount>) {
         val array = JSONArray()
         accounts.forEach { account ->
-            val obj = JSONObject()
-                .put(FIELD_ID, account.id)
-                .put(FIELD_USERNAME, account.username)
-                .put(FIELD_TYPE, typeKeyFor(account.typeRes))
-                .put(FIELD_SKIN_VARIANT, skinModelKeyFor(account.skinVariant))
-            account.uuid?.let { obj.put(FIELD_UUID, it) }
-            account.accessToken?.let { obj.put(FIELD_ACCESS_TOKEN, it) }
-            account.msaRefreshToken?.let { obj.put(FIELD_REFRESH_TOKEN, it) }
-            array.put(obj)
+            array.put(
+                JSONObject()
+                    .put(FIELD_ID, account.id)
+                    .put(FIELD_USERNAME, account.username)
+                    .put(FIELD_TYPE, typeKeyFor(account.typeRes))
+                    .put(FIELD_SKIN_VARIANT, skinModelKeyFor(account.skinVariant))
+                    .also { obj ->
+                        account.uuid?.let { obj.put(FIELD_UUID, it) }
+                    },
+            )
+            if (!account.accessToken.isNullOrBlank() || !account.msaRefreshToken.isNullOrBlank()) {
+                tokens.save(account.id, account.accessToken, account.msaRefreshToken)
+            }
         }
         prefs.edit().putString(KEY_ACCOUNTS, array.toString()).apply()
+        tokens.removeExcept(accounts.map { it.id }.toSet())
     }
 
     fun loadSelectedAccountId(): String =

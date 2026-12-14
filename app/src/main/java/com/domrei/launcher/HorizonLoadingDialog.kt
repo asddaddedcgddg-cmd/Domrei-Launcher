@@ -71,7 +71,9 @@ class HorizonLoadingDialog(
                 return
             }
             updateProgress(lines)
-            handler.postDelayed(this, 700L)
+            // Poll quickly so the first frame is noticed (and the cover dismissed) without a
+            // visible wait; reading a small tail is cheap.
+            handler.postDelayed(this, 180L)
         }
     }
 
@@ -220,8 +222,9 @@ class HorizonLoadingDialog(
                 )
             },
         )
-        // Give android_main a moment to write its first line before reading the log.
-        handler.postDelayed(poll, 1000L)
+        // Read the log almost at once: android_main writes its first line immediately, and the
+        // earlier a first frame is seen the sooner the cover goes.
+        handler.postDelayed(poll, 120L)
     }
 
     private fun showFailure(line: String) {

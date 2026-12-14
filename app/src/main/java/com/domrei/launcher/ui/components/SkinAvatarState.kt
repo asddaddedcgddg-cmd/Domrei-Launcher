@@ -9,8 +9,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import com.domrei.skinview.DefaultSkin
-import kotlinx.coroutines.Dispatchers
 import com.domrei.launcher.*
 import com.domrei.launcher.launch.*
 import com.domrei.launcher.ui.components.*
@@ -70,21 +68,13 @@ internal fun rememberAccountSkinHeadState(
 }
 
 /**
- * Default no-account skin: desaturated classic default skin, served from cache when preloaded
- * and otherwise loaded on `Dispatchers.IO`.
+ * Default no-account skin: the bundled `default.png` desaturated. Served from the in-memory cache
+ * after preload, decoded once on first composition otherwise.
  */
 @Composable
 internal fun rememberNoAccountSkin(): Bitmap {
     val context = LocalContext.current
-    var skin by remember(context) {
-        mutableStateOf(AccountSkinManager.getCachedNoAccountSkin() ?: DefaultSkin.createPlaceholder())
-    }
-    LaunchedEffect(context) {
-        if (AccountSkinManager.getCachedNoAccountSkin() == null) {
-            skin = AccountSkinManager.loadNoAccountSkinAsync(context)
-        }
-    }
-    return skin
+    return remember(context) { AccountSkinManager.loadNoAccountSkin(context) }
 }
 
 @Composable

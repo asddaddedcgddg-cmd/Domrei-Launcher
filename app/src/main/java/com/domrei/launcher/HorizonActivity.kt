@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.system.Os
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.core.view.WindowCompat
@@ -24,6 +25,7 @@ import com.domrei.launcher.hud.HorizonSidebarOverlay
 import com.domrei.gameengine.HyperOsDisplayOptimizer
 import com.domrei.gameengine.controls.GameControlLayoutDocument
 import com.domrei.launcher.hud.HorizonControlOverlay
+import com.domrei.launcher.minecraft.MinecraftInstanceManager
 import com.domrei.gameengine.controls.GameControlsStore
 import java.io.File
 import java.io.RandomAccessFile
@@ -152,6 +154,8 @@ class HorizonActivity : NativeActivity() {
                         this,
                         onFirstFrame = {
                             gameplayStarted = true
+                            // The client's first frame is up: reveal the touch HUD over it.
+                            controlsRoot?.visibility = View.VISIBLE
                             HyperOsDisplayOptimizer.updateGameState(
                                 this,
                                 isLoading = false,
@@ -159,6 +163,9 @@ class HorizonActivity : NativeActivity() {
                             )
                         },
                     ).also { it.show() }
+                }.onFailure {
+                    // If the cover could not be shown, do not leave the HUD hidden.
+                    controlsRoot?.visibility = View.VISIBLE
                 }
             }
         }
@@ -201,6 +208,7 @@ class HorizonActivity : NativeActivity() {
             onGlfwKeyEvent = { glfwKeyCode, pressed -> ring.key(glfwKeyCode, pressed) },
             onGlfwMouseButton = { buttonIndex, pressed -> ring.mouseButton(buttonIndex, pressed) },
             onCameraLookDelta = { dx, dy -> ring.look(dx, dy) },
+            onGlfwScroll = { dx, dy -> ring.scroll(dx, dy) },
         ).apply {
             debugSink = { HorizonLog.note(it) }
             setLayoutDocument(document)
@@ -220,13 +228,9 @@ class HorizonActivity : NativeActivity() {
             cursorAllowed = { ring.guiWanted() }
             onPointer = { x, y, down -> ring.pointer(x, y, down) }
             onLook = { dx, dy -> ring.look(dx, dy) }
-            onScroll = { dx, dy -> ring.scroll(dx, dy) }
-            onTap = { x, y ->
-                ring.pointer(x, y, true)
-                ring.mouseButton(0, true)
-                ring.mouseButton(0, false)
-                ring.pointer(x, y, false)
-            }
+            // Menus are driven like a mouse: press on touch-down, release on lift, so a slider bar
+            // can be dragged and a tap still clicks.
+            onMouseButton = { pressed -> ring.mouseButton(0, pressed) }
         }
         overlay.onEmptyTouch = { event -> root.handleEmptyTouch(event) }
         root.addView(
@@ -241,7 +245,9 @@ class HorizonActivity : NativeActivity() {
         val sidebarView = HorizonSidebarOverlay(
             context = this,
             accentColor = accent,
-            initialEdge = GameSidebarEdge.entries.firstOrNull { it.name == savedEdge } ?: GameSidebarEdge.LEFT,
+            initialEdge = GameSidebarEdge.entries
+                .firstOrNull { it.name == savedEdge && it.isVerticalEdge }
+                ?: GameSidebarEdge.LEFT,
             initialEdgeFraction = overlayPrefs.getFloat(KEY_SIDEBAR_FRACTION, 0.5f),
             // The launcher's Display resolution, and the performance overlay the client draws
             // from its own graphics settings. The client reloads the file when it changes, so
@@ -354,6 +360,10 @@ class HorizonActivity : NativeActivity() {
             }
         }
         applyFullscreenTo(dialog)
+        // Keep the HUD off the still-black native window. It is revealed on the client's first
+        // frame (the loading cover is up in between), so the control layout cannot flash over a
+        // black screen for a few frames while the game starts.
+        root.visibility = View.INVISIBLE
         runCatching { dialog.show() }
             .onSuccess {
                 controlsRoot = root
@@ -413,6 +423,31 @@ class HorizonActivity : NativeActivity() {
         controls?.let { overlay -> (overlay.parent as? ViewGroup)?.removeView(overlay) }
         controls = null
         inputRing = null
+
+        // Play time: the launcher recorded when this run started; add the elapsed time now, before
+        // the process goes.
+        val playInstanceId = intent?.getStringExtra(EXTRA_INSTANCE_ID)
+        val playStartedAt = intent?.getLongExtra(EXTRA_PLAY_STARTED_AT, 0L) ?: 0L
+        if (!playInstanceId.isNullOrBlank() && playStartedAt > 0L) {
+            val elapsed = ((System.currentTimeMillis() - playStartedAt) / 1000L).coerceAtLeast(0L)
+            runCatching {
+                MinecraftInstanceManager(this).updatePlayStats(
+                    playInstanceId,
+                    additionalSeconds = elapsed,
+                    lastPlayedAtMillis = System.currentTimeMillis(),
+                )
+            }
+        }
+        // The launcher closed itself to free memory while the game ran; reopen it now.
+        if (isFinishing && intent?.getBooleanExtra(EXTRA_RELAUNCH_LAUNCHER, false) == true) {
+            runCatching {
+                startActivity(
+                    Intent(this, LauncherActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    },
+                )
+            }
+        }
         super.onDestroy()
         // NativeActivity has waited for android_main to stop; its last lines are in latest.log.
         logFile?.let { HorizonLog.stopIf(it) }
@@ -532,6 +567,15 @@ class HorizonActivity : NativeActivity() {
 
         /** The `latest.log` path the launcher's log session created for this launch. */
         const val EXTRA_LOG_FILE = "com.domrei.launcher.HORIZON_LOG_FILE"
+
+        /** The instance this run plays, for play-time accounting. */
+        const val EXTRA_INSTANCE_ID = "com.domrei.launcher.HORIZON_INSTANCE_ID"
+
+        /** Epoch millis when the launcher started this run. */
+        const val EXTRA_PLAY_STARTED_AT = "com.domrei.launcher.HORIZON_PLAY_STARTED_AT"
+
+        /** The launcher closed itself for the run and should be reopened when the game exits. */
+        const val EXTRA_RELAUNCH_LAUNCHER = "com.domrei.launcher.HORIZON_RELAUNCH_LAUNCHER"
 
         // Horizon's own sidebar preferences, separate from the Java engine's: hiding the HUD
         // there must not leave Horizon without on-screen controls, and vice versa. The accent

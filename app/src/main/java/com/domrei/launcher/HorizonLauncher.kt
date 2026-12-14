@@ -36,13 +36,37 @@ internal object HorizonLauncher {
     fun gameFilesDir(context: Context): File = File(context.filesDir, "minecraft")
 
     /**
-     * The prepared resources: the big folder the client reads (`HORIZON_RESOURCES`). It lives
-     * under `Android/data` beside the instances, so the player can see and manage it.
+     * Where instances and worlds live: `/storage/emulated/0/Android/data/<pkg>/files`, so the
+     * player can reach them and the client reads `instances/instances.json` from there.
      */
-    fun resourcesDir(context: Context): File {
-        val base = context.getExternalFilesDir(null) ?: context.filesDir
-        return File(base, "horizon/resources")
-    }
+    fun userDataDir(context: Context): File = context.getExternalFilesDir(null) ?: context.filesDir
+
+    /**
+     * Sibling `Android/data` folders left by a build installed under a different package name that
+     * still hold an instance index. Matched by content, not by a hardcoded name. Resources are not
+     * considered: they live in private storage and are always downloaded and prepared when missing.
+     */
+    fun legacyPackageDataDirs(context: Context): List<File> = runCatching {
+        val external = context.getExternalFilesDir(null) ?: return@runCatching emptyList()
+        val androidData = external.parentFile?.parentFile ?: return@runCatching emptyList()
+        val current = runCatching { external.canonicalPath }.getOrNull()
+        androidData.listFiles()
+            ?.filter { it.isDirectory }
+            ?.map { File(it, "files") }
+            ?.filter { dir ->
+                runCatching { dir.canonicalPath }.getOrNull() != current &&
+                    File(dir, "instances/instances.json").isFile
+            }
+            ?: emptyList()
+    }.getOrDefault(emptyList())
+
+    /**
+     * The prepared resources the client reads (`HORIZON_RESOURCES`), in the app's private storage
+     * (`data/data/<pkg>/files/horizon/resources`) — beside Horizon's home, so they are always
+     * reachable and never depend on `Android/data` access. They are large but read-only after the
+     * native preparer writes them once.
+     */
+    fun resourcesDir(context: Context): File = File(home(context), "resources")
 
     /**
      * The pinned Minecraft version, from the bundled `horizon-lock.json` (the launcher-side copy of
@@ -203,15 +227,25 @@ internal object HorizonLauncher {
             putString("RUST_MIN_STACK", (160L * 1024 * 1024).toString())
         }
 
+        val startedAt = System.currentTimeMillis()
+        runCatching { instanceManager.updatePlayStats(instance.id, lastPlayedAtMillis = startedAt) }
+
         val intent = Intent().apply {
             setClassName(context.packageName, HorizonActivity::class.java.name)
             putExtra(HorizonActivity.EXTRA_ENV, env)
             putExtra(HorizonActivity.EXTRA_LOG_FILE, logFile.absolutePath)
+            putExtra(HorizonActivity.EXTRA_INSTANCE_ID, instance.id)
+            putExtra(HorizonActivity.EXTRA_PLAY_STARTED_AT, startedAt)
+            putExtra(HorizonActivity.EXTRA_RELAUNCH_LAUNCHER, true)
         }
         context.startActivityNoTransition(
             intent = intent,
             extraFlags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION,
         )
+        // Free the launcher while the game runs: the client is its own `:horizon` process, so
+        // closing the launcher UI releases its bitmaps, GPU layers and Compose tree instead of
+        // keeping them resident behind the game. HorizonActivity reopens it when the game exits.
+        context.findActivity()?.finish()
     }
 
     /**

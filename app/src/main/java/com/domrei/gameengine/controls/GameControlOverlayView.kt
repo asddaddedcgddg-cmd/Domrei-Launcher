@@ -32,6 +32,7 @@ class GameControlOverlayView(
     private val onGlfwKeyEvent: (glfwKeyCode: Int, pressed: Boolean) -> Unit,
     private val onGlfwMouseButton: (buttonIndex: Int, pressed: Boolean) -> Unit,
     private val onCameraLookDelta: (dx: Float, dy: Float) -> Unit = { _, _ -> },
+    private val onGlfwScroll: (dx: Float, dy: Float) -> Unit = { _, _ -> },
 ) : FrameLayout(context) {
 
     private var document: GameControlLayoutDocument = GameControlLayoutDocument()
@@ -163,6 +164,8 @@ class GameControlOverlayView(
             GameControlBindingType.MOUSE_LEFT -> acquireMouseButton(0)
             GameControlBindingType.MOUSE_RIGHT -> acquireMouseButton(1)
             GameControlBindingType.MOUSE_MIDDLE -> acquireMouseButton(2)
+            GameControlBindingType.MOUSE_SCROLL_UP -> onGlfwScroll(0f, 1f)
+            GameControlBindingType.MOUSE_SCROLL_DOWN -> onGlfwScroll(0f, -1f)
         }
     }
 
@@ -172,6 +175,9 @@ class GameControlOverlayView(
             GameControlBindingType.MOUSE_LEFT -> releaseMouseButton(0)
             GameControlBindingType.MOUSE_RIGHT -> releaseMouseButton(1)
             GameControlBindingType.MOUSE_MIDDLE -> releaseMouseButton(2)
+            GameControlBindingType.MOUSE_SCROLL_UP,
+            GameControlBindingType.MOUSE_SCROLL_DOWN,
+            -> Unit
         }
     }
 

@@ -65,7 +65,8 @@ internal object HorizonBaseProvisioner {
             require(pinnedManifest.isFile) { "missing ${pinnedManifest.path}" }
             val manifest = JSONObject(pinnedManifest.readText(Charsets.UTF_8))
             val downloads = manifest.optJSONObject("downloads") ?: JSONObject()
-            val libraries = manifest.optJSONArray("libraries")
+            // The Android preparer runs only Java-free passes: it no longer imports or verifies the
+            // client libraries, so the 110+ library jars are not downloaded.
 
             // The asset index is small, and its object list supplies the denominator: fetch it
             // first so every later step can report a real fraction instead of 0.
@@ -94,18 +95,11 @@ internal object HorizonBaseProvisioner {
                 }
             }
 
-            val libraryArtifacts = (0 until (libraries?.length() ?: 0)).mapNotNull { index ->
-                libraries?.optJSONObject(index)
-                    ?.optJSONObject("downloads")
-                    ?.optJSONObject("artifact")
-                    ?.takeIf { !it.optString("path").isBlank() && !it.optString("url").isBlank() }
-            }
             val client = downloads.optJSONObject("client")
             val server = downloads.optJSONObject("server")
             val total = (
                 (if (client != null) 1 else 0) +
                     (if (server != null) 1 else 0) +
-                    libraryArtifacts.size +
                     (if (assetIndexId != null) 1 else 0) +
                     assetHashes.size
                 ).coerceAtLeast(1)
@@ -129,15 +123,6 @@ internal object HorizonBaseProvisioner {
                     download(artifact.optString("url"), jar)
                 }
                 step("Minecraft $version server")
-            }
-
-            for (artifact in libraryArtifacts) {
-                val path = artifact.optString("path")
-                val target = File(rootDir, "libraries/$path")
-                if (!matches(target, artifact.optString("sha1"))) {
-                    download(artifact.optString("url"), target)
-                }
-                step(path)
             }
 
             assetIndexId?.let { id -> step("asset index $id") }

@@ -53,7 +53,7 @@ impl Game<'_> {
     /// `KeyMapping.click` for the mapping on `button`: on a server, the queued click
     /// `handleKeybinds` takes on the next tick (`interaction_input`); with no server, the attack
     /// and use clicks `tick_local_hand` takes, and pick block at once.
-    pub(super) fn mouse_mapping_click(&mut self, button: MouseButton) {
+    pub(crate) fn mouse_mapping_click(&mut self, button: MouseButton) {
         use horizon_client::interaction_input::Button;
         if let Some(slot) = match button {
             MouseButton::Left => Some(2),

@@ -1,6 +1,7 @@
 package com.domrei.gameengine.log
 
 import android.content.Context
+import com.domrei.launcher.HorizonLauncher
 import java.io.File
 
 /** Horizon's own session log: `latest.log` plus timestamped session files. */
@@ -8,7 +9,7 @@ class EngineLogManager(
     val logsDir: File
 ) {
     constructor(context: Context) : this(
-        logsDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "logs")
+        logsDir = File(HorizonLauncher.userDataDir(context), "logs")
     )
 
     val latestLogFile: File get() = File(logsDir, "latest.log")

@@ -10,7 +10,6 @@ import android.net.Uri
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import com.domrei.skinview.DefaultSkin
 import com.domrei.skinview.MojangSkinApi
 import com.domrei.skinview.SkinUtils
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +31,6 @@ data class LocalSkinHistoryItem(
 object AccountSkinManager {
     private const val TAG = "AccountSkinManager"
     private const val SKINS_DIR = "skins"
-    private const val DEFAULT_SKIN_ASSET = "skin.png"
     private const val DEFAULT_CACHE_KEY = "__default__"
 
     // In-memory caches eliminate repeated disk I/O, PNG decoding, and head-crop work on tab switches.
@@ -513,28 +511,21 @@ object AccountSkinManager {
         return null
     }
 
-    /** Returns the classic normalized default skin, cached in memory after first load. */
+    /** Returns the classic normalized default skin from the bundled `default.png`. */
     fun loadDefaultSkin(context: Context): Bitmap {
         cachedDefaultSkin?.let { return it }
-        val loaded = runCatching { SkinUtils.fromAsset(context, DEFAULT_SKIN_ASSET) }
-            .mapCatching { SkinUtils.normalizeSkin(it) }
-            .getOrElse { DefaultSkin.create(slim = false) }
-            .let { SkinUtils.toClassicModel(it) }
+        val loaded = SkinUtils.toClassicModel(
+            SkinUtils.normalizeSkin(SkinUtils.fromAsset(context, SkinUtils.DEFAULT_SKIN_ASSET)),
+        )
         cachedDefaultSkin = loaded
         return loaded
     }
 
-    /** Returns the desaturated classic placeholder skin used when no account is selected. */
+    /** Returns the desaturated default skin used when no account is selected. */
     fun loadNoAccountSkin(context: Context): Bitmap {
         cachedNoAccountSkin?.let { return it }
-        val loaded = runCatching {
-            val base = cachedDefaultSkin ?: SkinUtils.toClassicModel(
-                SkinUtils.normalizeSkin(SkinUtils.fromAsset(context, DEFAULT_SKIN_ASSET)),
-            )
-            SkinUtils.toGrayscale(base)
-        }
-            .onFailure { Log.w(TAG, "No usable $DEFAULT_SKIN_ASSET, using gray placeholder", it) }
-            .getOrElse { DefaultSkin.createPlaceholder() }
+        val base = cachedDefaultSkin ?: loadDefaultSkin(context)
+        val loaded = SkinUtils.toGrayscale(base)
         cachedNoAccountSkin = loaded
         return loaded
     }

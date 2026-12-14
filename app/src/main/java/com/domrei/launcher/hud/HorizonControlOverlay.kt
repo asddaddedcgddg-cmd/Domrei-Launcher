@@ -39,6 +39,7 @@ class HorizonControlOverlay(
     private val onGlfwKeyEvent: (glfwKeyCode: Int, pressed: Boolean) -> Unit,
     private val onGlfwMouseButton: (buttonIndex: Int, pressed: Boolean) -> Unit,
     private val onCameraLookDelta: (dx: Float, dy: Float) -> Unit = { _, _ -> },
+    private val onGlfwScroll: (dx: Float, dy: Float) -> Unit = { _, _ -> },
 ) : FrameLayout(context) {
 
     /** Receives one line per laid-out control and per key/mouse edge; the launcher logs them. */
@@ -196,6 +197,9 @@ class HorizonControlOverlay(
             GameControlBindingType.MOUSE_LEFT -> acquireMouseButton(0)
             GameControlBindingType.MOUSE_RIGHT -> acquireMouseButton(1)
             GameControlBindingType.MOUSE_MIDDLE -> acquireMouseButton(2)
+            // A wheel step is one event, not a held state.
+            GameControlBindingType.MOUSE_SCROLL_UP -> onGlfwScroll(0f, 1f)
+            GameControlBindingType.MOUSE_SCROLL_DOWN -> onGlfwScroll(0f, -1f)
         }
     }
 
@@ -205,7 +209,19 @@ class HorizonControlOverlay(
             GameControlBindingType.MOUSE_LEFT -> releaseMouseButton(0)
             GameControlBindingType.MOUSE_RIGHT -> releaseMouseButton(1)
             GameControlBindingType.MOUSE_MIDDLE -> releaseMouseButton(2)
+            GameControlBindingType.MOUSE_SCROLL_UP,
+            GameControlBindingType.MOUSE_SCROLL_DOWN,
+            -> Unit
         }
+    }
+
+    /** Press every input a button sends (e.g. W and a left click together). */
+    private fun acquireButton(spec: GameControlButton) {
+        spec.effectiveBindings.forEach { acquireBinding(it.type, it.glfwKeyCode) }
+    }
+
+    private fun releaseButton(spec: GameControlButton) {
+        spec.effectiveBindings.forEach { releaseBinding(it.type, it.glfwKeyCode) }
     }
 
     private fun acquireKey(keyCode: Int) {
@@ -283,7 +299,9 @@ class HorizonControlOverlay(
             GameControlsCodec.cornerRadiusDpForPercent(spec.widthDp, spec.heightDp, spec.cornerRadiusPercent),
         )
         private val hintText: String? = run {
-            val bindingText = GameControlsCodec.labelForBinding(spec.bindingType, spec.glfwKeyCode)
+            val bindingText = spec.effectiveBindings.joinToString(" + ") {
+                GameControlsCodec.labelForBinding(it.type, it.glfwKeyCode)
+            }
             if (spec.heightDp >= 48f && (!bindingText.equals(spec.label, ignoreCase = true) || spec.isToggle)) {
                 if (spec.isToggle) "$bindingText · T" else bindingText
             } else {
@@ -394,7 +412,7 @@ class HorizonControlOverlay(
                     if (!isTouchDown) {
                         isTouchDown = true
                         if (!spec.isToggle) {
-                            acquireBinding(spec.bindingType, spec.glfwKeyCode)
+                            acquireButton(spec)
                         }
                         invalidate()
                     }
@@ -413,7 +431,7 @@ class HorizonControlOverlay(
                         swipeRotateActive = false
                         isTouchDown = true
                         if (!spec.isToggle) {
-                            acquireBinding(spec.bindingType, spec.glfwKeyCode)
+                            acquireButton(spec)
                         }
                         invalidate()
                     }
@@ -481,16 +499,16 @@ class HorizonControlOverlay(
                 if (spec.isToggle) {
                     isToggledOn = !isToggledOn
                     if (isToggledOn) {
-                        acquireBinding(spec.bindingType, spec.glfwKeyCode)
+                        acquireButton(spec)
                     } else {
-                        releaseBinding(spec.bindingType, spec.glfwKeyCode)
+                        releaseButton(spec)
                     }
                 } else {
-                    releaseBinding(spec.bindingType, spec.glfwKeyCode)
+                    releaseButton(spec)
                 }
                 performClick()
             } else if (!spec.isToggle) {
-                releaseBinding(spec.bindingType, spec.glfwKeyCode)
+                releaseButton(spec)
             }
             invalidate()
         }

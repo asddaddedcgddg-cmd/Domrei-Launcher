@@ -1,10 +1,14 @@
 package com.domrei.launcher
 
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -104,6 +108,39 @@ import com.domrei.launcher.ui.panels.*
 
 class LauncherActivity : ComponentActivity() {
     private var skipInitialResumeRefreshRateApply = false
+    private var launcherContentShown = false
+
+    // The app targets SDK 28, so this is the legacy external-storage permission, not a scoped
+    // storage one. Ask before Compose creates the instance manager, which resolves the user-data
+    // root; on ROMs that treat our Android/data folder as shared storage the write is denied
+    // without it. After the answer the root is re-probed, so a grant takes effect immediately.
+    private val storagePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        if (!requestAllFilesAccessIfNeeded()) showLauncherContent()
+    }
+
+    private val allFilesAccessLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        showLauncherContent()
+    }
+
+    /**
+     * On Android 11+ ROMs that deny the app access to its own Android/data folder, "All files
+     * access" is what makes it reachable again (the FCL approach). Opens the per-app settings page;
+     * returns true when it was launched, so the caller waits for the result.
+     */
+    private fun requestAllFilesAccessIfNeeded(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        if (Environment.isExternalStorageManager()) return false
+        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            .setData(Uri.fromParts("package", packageName, null))
+        return runCatching {
+            allFilesAccessLauncher.launch(intent)
+            true
+        }.getOrDefault(false)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -126,6 +163,23 @@ class LauncherActivity : ComponentActivity() {
         HyperOsDisplayOptimizer.applyPreferredRefreshRate(this)
         skipInitialResumeRefreshRateApply = true
 
+        val missingStoragePermissions = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missingStoragePermissions += android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            missingStoragePermissions += android.Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (missingStoragePermissions.isEmpty()) {
+            if (!requestAllFilesAccessIfNeeded()) showLauncherContent()
+        } else {
+            storagePermissionLauncher.launch(missingStoragePermissions.toTypedArray())
+        }
+    }
+
+    private fun showLauncherContent() {
+        if (launcherContentShown) return
+        launcherContentShown = true
         setContent {
             DomreiLauncherTheme {
                 LauncherScreen()

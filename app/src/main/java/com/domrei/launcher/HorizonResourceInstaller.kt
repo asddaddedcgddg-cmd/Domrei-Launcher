@@ -32,8 +32,15 @@ internal object HorizonResourceInstaller {
         val resources = HorizonLauncher.resourcesDir(context)
 
         onStage("Checking Horizon resources", 0.01f)
+        // A matching stamp means this exact prepared folder already passed the preparer's `--check`;
+        // skip spawning the preparer again on every launch (the game then starts almost at once).
+        if (stampMatches(context, resources)) {
+            onStage("Horizon resources ready", 1f)
+            return Result.success(Unit)
+        }
         val alreadyPrepared = HorizonPrepare.check(context, root, resources)
         if (alreadyPrepared.isSuccess) {
+            rememberStamp(context, resources)
             onStage("Horizon resources ready", 1f)
             return alreadyPrepared
         }
@@ -83,7 +90,36 @@ internal object HorizonResourceInstaller {
 
         onStage("Verifying resources", 0.9f)
         val checked = HorizonPrepare.check(context, root, resources)
-        if (checked.isSuccess) onStage("Horizon resources ready", 1f)
+        if (checked.isSuccess) {
+            rememberStamp(context, resources)
+            onStage("Horizon resources ready", 1f)
+        }
         return checked
     }
+
+    /**
+     * Whether the prepared folder still matches the stamp left after its last successful `--check`:
+     * the manifest's size and modification time, and the sounds the final pass copies. A folder
+     * that was deleted or replaced no longer matches, so the preparer runs and verifies it.
+     */
+    private fun stampMatches(context: Context, resources: File): Boolean {
+        val manifest = File(resources, "horizon-resources.json")
+        if (!manifest.isFile) return false
+        if (!File(resources, "assets/minecraft/sounds.json").isFile) return false
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getLong(KEY_LENGTH, -1L) == manifest.length() &&
+            prefs.getLong(KEY_MODIFIED, -1L) == manifest.lastModified()
+    }
+
+    private fun rememberStamp(context: Context, resources: File) {
+        val manifest = File(resources, "horizon-resources.json")
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_LENGTH, manifest.length())
+            .putLong(KEY_MODIFIED, manifest.lastModified())
+            .apply()
+    }
+
+    private const val PREFS = "horizon_resources_stamp"
+    private const val KEY_LENGTH = "manifest_length"
+    private const val KEY_MODIFIED = "manifest_modified"
 }

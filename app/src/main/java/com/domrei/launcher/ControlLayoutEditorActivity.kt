@@ -709,7 +709,9 @@ class ControlLayoutEditorActivity : ComponentActivity() {
     private fun loadSavedToolboxAnchor(): ToolboxAnchor {
         val prefs = getSharedPreferences(PREFS_EDITOR, MODE_PRIVATE)
         val edgeName = prefs.getString(KEY_TOOLBOX_EDGE, ToolboxEdge.LEFT.name)
-        val edge = ToolboxEdge.entries.firstOrNull { it.name == edgeName } ?: ToolboxEdge.LEFT
+        val edge = ToolboxEdge.entries
+            .firstOrNull { it.name == edgeName && it.isVerticalEdge }
+            ?: ToolboxEdge.LEFT
         val fraction = prefs.getFloat(KEY_TOOLBOX_FRACTION, 0.5f)
         return ToolboxAnchor(
             edge = edge,

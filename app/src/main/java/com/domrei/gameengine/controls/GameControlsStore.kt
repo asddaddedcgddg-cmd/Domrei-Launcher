@@ -18,6 +18,18 @@ enum class GameControlBindingType {
     MOUSE_LEFT,
     MOUSE_RIGHT,
     MOUSE_MIDDLE,
+    MOUSE_SCROLL_UP,
+    MOUSE_SCROLL_DOWN,
+}
+
+/** One input a virtual button sends: a keyboard key or a mouse button. */
+data class GameControlBinding(
+    val type: GameControlBindingType,
+    val glfwKeyCode: Int,
+) {
+    /** A placeholder that keeps a slot's position but sends nothing. */
+    val isUnbound: Boolean
+        get() = type == GameControlBindingType.KEY && glfwKeyCode == 0
 }
 
 /** Placed touch button definition decoded from `<layoutId>.json`. */
@@ -33,7 +45,14 @@ data class GameControlButton(
     val bindingType: GameControlBindingType = GameControlBindingType.KEY,
     val glfwKeyCode: Int = 32,
     val isToggle: Boolean = false,
-)
+    /** Every input the button sends at once (e.g. W and a left click). */
+    val bindings: List<GameControlBinding> = emptyList(),
+) {
+    /** The bindings that actually fire; unbound placeholders are skipped. */
+    val effectiveBindings: List<GameControlBinding>
+        get() = (bindings.ifEmpty { listOf(GameControlBinding(bindingType, glfwKeyCode)) })
+            .filterNot { it.isUnbound }
+}
 
 /** Placed 4-way (+ optional center) D-Pad cluster decoded from `<layoutId>.json`. */
 data class GameControlDPad(
@@ -79,34 +98,28 @@ object GameControlsCodec {
     private val keyShortLabels = mapOf(
         0 to "None",
         32 to "Space",
-        340 to "Shift",
-        341 to "Ctrl",
-        69 to "E",
-        81 to "Q",
-        70 to "F",
-        84 to "T",
-        87 to "W",
-        65 to "A",
-        83 to "S",
-        68 to "D",
-        256 to "Esc",
-        258 to "Tab",
-        290 to "F1",
-        292 to "F3",
-        294 to "F5",
-        67 to "C",
-        82 to "R",
-        88 to "X",
-        90 to "Z",
-        49 to "1",
-        50 to "2",
-        51 to "3",
-        52 to "4",
-        53 to "5",
-        54 to "6",
-        55 to "7",
-        56 to "8",
-        57 to "9",
+        39 to "'",
+        44 to ",",
+        45 to "-",
+        46 to ".",
+        47 to "/",
+        48 to "0",
+        49 to "1", 50 to "2", 51 to "3", 52 to "4", 53 to "5",
+        54 to "6", 55 to "7", 56 to "8", 57 to "9",
+        59 to ";",
+        61 to "=",
+        65 to "A", 66 to "B", 67 to "C", 68 to "D", 69 to "E", 70 to "F", 71 to "G",
+        72 to "H", 73 to "I", 74 to "J", 75 to "K", 76 to "L", 77 to "M", 78 to "N",
+        79 to "O", 80 to "P", 81 to "Q", 82 to "R", 83 to "S", 84 to "T", 85 to "U",
+        86 to "V", 87 to "W", 88 to "X", 89 to "Y", 90 to "Z",
+        91 to "[", 92 to "\\", 93 to "]", 96 to "`",
+        256 to "Esc", 257 to "Enter", 258 to "Tab", 259 to "Back", 260 to "Ins",
+        261 to "Del", 262 to "→", 263 to "←", 264 to "↓", 265 to "↑", 266 to "PgUp",
+        267 to "PgDn", 268 to "Home", 269 to "End", 280 to "Caps",
+        290 to "F1", 291 to "F2", 292 to "F3", 293 to "F4", 294 to "F5", 295 to "F6",
+        296 to "F7", 297 to "F8", 298 to "F9", 299 to "F10", 300 to "F11", 301 to "F12",
+        340 to "LShift", 341 to "LCtrl", 342 to "LAlt", 343 to "LWin",
+        344 to "RShift", 345 to "RCtrl", 346 to "RAlt", 347 to "RWin",
     )
 
     fun shortLabelForKeyCode(glfwKeyCode: Int): String =
@@ -116,6 +129,8 @@ object GameControlsCodec {
         GameControlBindingType.MOUSE_LEFT -> "LMB"
         GameControlBindingType.MOUSE_RIGHT -> "RMB"
         GameControlBindingType.MOUSE_MIDDLE -> "MMB"
+        GameControlBindingType.MOUSE_SCROLL_UP -> "Wheel↑"
+        GameControlBindingType.MOUSE_SCROLL_DOWN -> "Wheel↓"
         GameControlBindingType.KEY -> shortLabelForKeyCode(glfwKeyCode)
     }
 
@@ -235,8 +250,24 @@ object GameControlsCodec {
                 val id = obj.optString("id").trim().ifEmpty { "btn_$i" }
                 val label = obj.optString("label").trim().ifEmpty { "Btn" }
                 val bindingName = obj.optString("bindingType")
-                val bindingType = GameControlBindingType.entries.firstOrNull { it.name == bindingName }
+                val legacyType = GameControlBindingType.entries.firstOrNull { it.name == bindingName }
                     ?: GameControlBindingType.KEY
+                val legacyKey = obj.optInt("keyCode", 32)
+                val parsedBindings = obj.optJSONArray("bindings")?.let { arr ->
+                    buildList {
+                        for (j in 0 until arr.length()) {
+                            val b = arr.optJSONObject(j) ?: continue
+                            val type = GameControlBindingType.entries
+                                .firstOrNull { it.name == b.optString("type") }
+                                ?: GameControlBindingType.KEY
+                            val binding = GameControlBinding(type, b.optInt("keyCode", 32))
+                            // Drop unbound placeholders: they only keep the editor's slot order.
+                            if (!binding.isUnbound) add(binding)
+                        }
+                    }
+                }.orEmpty()
+                val bindingType = parsedBindings.firstOrNull()?.type ?: legacyType
+                val glfwKeyCode = parsedBindings.firstOrNull()?.glfwKeyCode ?: legacyKey
                 val widthDp = obj.optDouble("widthDp", 56.0).toFloat().coerceAtLeast(8f)
                 val heightDp = obj.optDouble("heightDp", 56.0).toFloat().coerceAtLeast(8f)
                 add(
@@ -254,8 +285,9 @@ object GameControlsCodec {
                         ),
                         opacity = obj.optDouble("opacity", 0.72).toFloat().coerceIn(0f, 1f),
                         bindingType = bindingType,
-                        glfwKeyCode = obj.optInt("keyCode", 32),
+                        glfwKeyCode = glfwKeyCode,
                         isToggle = obj.optBoolean("toggle", false),
+                        bindings = parsedBindings,
                     ),
                 )
             }

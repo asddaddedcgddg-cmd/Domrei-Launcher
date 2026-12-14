@@ -432,6 +432,8 @@ fn pack_sheet(s: &Settings) -> Sheet<Tab, Item> {
             name: BUILT_IN,
             rows: vec![
                 row(Item::ShadowCache, s, &[]),
+                // Android does not offer ray tracing (it broke the next world join).
+                #[cfg(not(target_os = "android"))]
                 row(Item::RayTracing, s, &[]),
             ],
         },

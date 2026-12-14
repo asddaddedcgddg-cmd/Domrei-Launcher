@@ -1016,7 +1016,17 @@ internal fun AddInstanceDialogContent(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    var currentStep by remember { mutableStateOf<AddInstanceStep>(AddInstanceStep.SelectType) }
+    // The launcher is Horizon-only and its Minecraft version is pinned: adding an instance just asks
+    // for a name, using the pinned version directly instead of type/version pickers.
+    var currentStep by remember {
+        mutableStateOf<AddInstanceStep>(
+            AddInstanceStep.EnterInstanceName(
+                loaderType = InstanceLoaderType.HORIZON,
+                mcVersion = HorizonLauncher.pinnedVersion(context) ?: "26.3",
+                loaderVersion = null,
+            ),
+        )
+    }
     var selectedFilter by remember { mutableStateOf(MinecraftVersionFilter.RELEASE) }
     var selectedMcVersion by remember { mutableStateOf("") }
     var selectedLoaderVersion by remember { mutableStateOf("") }
@@ -1029,21 +1039,6 @@ internal fun AddInstanceDialogContent(
     var versionsError by remember { mutableStateOf<String?>(null) }
     var manifestReloadKey by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(manifestReloadKey) {
-        isLoadingVersions = true
-        versionsError = null
-        val manifestResult = OfficialMinecraftApi.fetchVersionManifest(forceRefresh = manifestReloadKey > 0)
-        val fabricGamesResult = OfficialMinecraftApi.fetchFabricGameVersions(forceRefresh = manifestReloadKey > 0)
-        manifestResult.onSuccess { manifest ->
-            versionManifest = manifest
-        }.onFailure { err ->
-            versionsError = err.message ?: context.getString(R.string.error_loading_versions)
-        }
-        fabricGamesResult.onSuccess { supported ->
-            fabricGameVersions = supported
-        }
-        isLoadingVersions = false
-    }
 
     // Fabric Loader versions state for the chosen Minecraft version
     val activeLoaderStepMcVersion = (currentStep as? AddInstanceStep.SelectLoaderVersion)?.mcVersion
@@ -1682,30 +1677,12 @@ internal fun AddInstanceDialogContent(
                             },
                         )
 
-                        // Left: Back button; Right: Install button
+                        // No picker steps: the dialog only asks for a name.
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            DomreiButton(
-                                text = stringResource(R.string.action_back),
-                                variant = DomreiButtonVariant.SUBTLE,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
-                                leadingContent = {
-                                    DomreiActionButtonIcon(iconRes = R.drawable.ic_back, size = 14.dp)
-                                },
-                                onClick = {
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                    onFocusChange(false)
-                                    currentStep = if (step.loaderType == InstanceLoaderType.FABRIC) {
-                                        AddInstanceStep.SelectLoaderVersion(step.loaderType, step.mcVersion)
-                                    } else {
-                                        AddInstanceStep.SelectMinecraftVersion(step.loaderType)
-                                    }
-                                },
-                            )
                             DomreiButton(
                                 text = stringResource(R.string.action_install),
                                 variant = DomreiButtonVariant.PRIMARY,

@@ -1267,6 +1267,12 @@ impl Graphics {
         if g.msaa4x {
             (g.fxaa, g.taa, g.upscaling) = (false, false, Upscaling::Native);
         }
+        // Android has no ray tracing here: a saved On/Auto builds a renderer that fails to join a
+        // world on the next launch, so the value is read as Off and the option is not offered.
+        #[cfg(target_os = "android")]
+        {
+            g.ray_tracing = RayTracingMode::Off;
+        }
         g
     }
     pub fn serialize(&self) -> String {
